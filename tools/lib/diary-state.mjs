@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import {checkOperation} from './operation-context.mjs'
 import {acquireProcessLock} from './process-lock.mjs'
 import {dayKey,DAY} from './affect-engine.mjs'
+const PUBLIC_DAILY_LIMIT=4
 const uid=()=>crypto.randomUUID()
 const error=code=>{throw Object.assign(Error(code),{code})}
 const publicSource=e=>e.kind==='video-read'&&e.origin==='video'&&e.data?.subtitle===true||e.kind==='sent'&&['comment','dynamic'].includes(e.channel)&&e.origin==='tool'&&!!e.receipt
@@ -16,7 +17,16 @@ export function attachDiary(api,cfg,{event,fullConfig}){
  const entries=scope=>{if(!['public','private'].includes(scope))throw Error('需要明确日记范围');const s=api.export();return [...s.events,...s.archiveContents.flatMap(a=>a.events)].filter(e=>e.kind==='diary'&&(e.data?.visibility==='public'?'public':'private')===scope).sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id))}
  Object.assign(api,{
   diaryEntries:entries,
-  diaryStatus(){const s=api.read(),d=s.settings.diary;return {enabled:enabled(s),paths,lastPush:d?.lastPush??null,cursors:d?.cursors??{},daily:d?.daily??null,jobs:Object.values(d?.jobs??{}).map(j=>({id:j.id,scope:j.scope,status:j.status,attempt:j.attempt,lastError:j.lastError??null,finishKind:j.finishKind??null,quotaRefunded:j.quotaRefunded??false}))}},
+  diaryStatus(){
+   const s=api.read(),d=s.settings.diary
+   const usedToday=d?.daily.day===dayKey(api.now())?d.daily.public:0
+   const dailyQuota={
+    public:{limit:PUBLIC_DAILY_LIMIT,remaining:Math.max(0,PUBLIC_DAILY_LIMIT-usedToday)},
+    private:{limit:null,unlimited:true},
+   }
+   return {enabled:enabled(s),paths,lastPush:d?.lastPush??null,cursors:d?.cursors??{},daily:d?.daily??null,dailyQuota,
+    jobs:Object.values(d?.jobs??{}).map(j=>({id:j.id,scope:j.scope,status:j.status,attempt:j.attempt,lastError:j.lastError??null,finishKind:j.finishKind??null,quotaRefunded:j.quotaRefunded??false}))}
+  },
   async renderDiary(){
    if(!enabled(api.read()))return {status:'disabled',paths}
    // 空闲 tick 不该每次把整段历史重新导出一遍：
@@ -70,22 +80,23 @@ export function attachDiary(api,cfg,{event,fullConfig}){
    if(!enabled(s))return null
    const d=init(s),at=api.now(),day=dayKey(at);if(d.daily.day!==day)d.daily={day,public:0,private:0}
    for(const scope of ['public','private']){
+    const dailyLimitReached=scope==='public'&&d.daily.public>=PUBLIC_DAILY_LIMIT
     let j=d.jobs[scope]
     if(j?.status==='running'&&j.expiresAt>at)continue
     if(j&&['running','retry'].includes(j.status)){
      if(j.notBefore>at)continue
      if(j.attempt>=2){j.status='abandoned';d.cursors[scope]=Math.max(d.cursors[scope],j.throughSeq);continue}
     }else{
-     if(j&&at-j.createdAt<30*60000||d.daily[scope]>=4)continue
+     if((j&&at-j.createdAt<30*60000)||dailyLimitReached)continue
      const sources=s.events.filter(e=>e.seq>d.cursors[scope]&&e.at>=at-DAY&&e.at<=at-120000&&(scope==='public'?publicSource(e):privateSource(e))).sort((a,b)=>a.seq-b.seq).slice(0,16)
      if(!sources.length)continue
      j={id:uid(),scope,status:'queued',createdAt:at,attempt:0,throughSeq:sources.at(-1).seq,sources:sources.map(e=>({id:e.id,kind:e.kind,at:e.at,text:String(e.text).slice(0,1200),channel:e.channel??'',target:e.target??'',materialOnly:e.kind==='video-read'}))};d.jobs[scope]=j
     }
     // Pre-.24 jobs did not retain the finish reason. Reuse the paid slot once
     // for a blocked same-day retry without reclassifying the original error.
-    const legacySlot=d.daily[scope]>=4&&j.status==='retry'&&j.attempt===1&&j.chargeDay===undefined&&
+    const legacySlot=dailyLimitReached&&j.status==='retry'&&j.attempt===1&&j.chargeDay===undefined&&
       j.lastError==='AFFECT_FINISH_INVALID'&&dayKey(j.expiresAt-120000)===day
-    if(d.daily[scope]>=4&&!legacySlot)continue
+    if(dailyLimitReached&&!legacySlot)continue
     j.status='running';j.attempt++;j.lease=uid();j.expiresAt=at+120000;j.permission=s.settings.permissionVersion??0
     j.chargeDay=day;j.charged=!legacySlot
     if(j.charged)d.daily[scope]++
