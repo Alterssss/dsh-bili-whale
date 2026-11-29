@@ -3,7 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createAffectWorker } from '../lib/affect-worker.js'
+import { affectConfig } from '../tools/lib/affect-config.mjs'
 import { DAY, hash, selectable, topicKind } from '../tools/lib/affect-engine.mjs'
+import { chatOpportunity, opportunityChatConfig } from '../tools/lib/chat-opportunity.mjs'
+import { lifeConfig } from '../tools/lib/life-config.mjs'
 import { config } from '../tools/lib/config.mjs'
 import { lifeStore } from '../tools/lib/life-runtime.mjs'
 
@@ -16,6 +19,7 @@ if (args[0] === '--repair' && (args.length === 1 || (args.length === 2 && args[1
 } else if (args.length) {
   throw Error('用法：node scripts/verify-affect-topics.mjs [--repair [--apply]]')
 } else {
+  verifyConfigClamping()
   await verify()
 }
 
@@ -242,7 +246,138 @@ async function verify() {
     assert.equal(suppressed.suppressionReason, 'owner-boundary')
     assert.equal(life.read().affect.share.value, shareBeforeClose)
     console.log('PASS 覆盖核对重试耗尽和主人要求停止均结案，不扣分享欲')
+    await verifyFollowup(home)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
+}
+
+function verifyConfigClamping() {
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = message => warnings.push(message)
+  try {
+    const affect = lifeConfig({ affect: {
+      moodHalfLifeHours: -10, shareDecayPerHour: 200, initiativeGapMinutes: 1,
+      trigger: -5, rearm: 120, initiativeDailyMax: Infinity, ownerIdleMinutes: NaN,
+    } }).affect
+    assert.equal(affect.moodHalfLifeHours, 1)
+    assert.equal(affect.shareDecayPerHour, 10)
+    assert.equal(affect.initiativeGapMinutes, 60)
+    assert.equal(affect.initiativeDailyMax, 5)
+    assert.equal(affect.ownerIdleMinutes, 30)
+    assert.equal(affect.trigger, 40)
+    assert.equal(affect.rearm, 39)
+    assert.equal(affectConfig({ trigger: 40, rearm: 39.5 }).rearm, 39.5)
+
+    const chat = opportunityChatConfig({
+      maxParts: 50, chance: -1, idleHours: 300, dailyMax: -3,
+      dynamicChance: Infinity, dynamicDailyMax: { toString: 5 },
+    })
+    assert.equal(chat.maxParts, 6)
+    assert.equal(chat.chance, 0)
+    assert.equal(chat.idleHours, 168)
+    assert.equal(chat.dailyMax, 0)
+    assert.equal(chat.dynamicChance, 1)
+    assert.equal(chat.dynamicDailyMax, 1)
+    assert.ok(warnings.some(line => line.includes('affect.initiativeGapMinutes -> 60 (CONFIG_CLAMPED)')))
+    assert.ok(warnings.some(line => line.includes('affect.rearm -> 39 (CONFIG_REARM_BELOW_TRIGGER)')))
+    assert.ok(warnings.some(line => line.includes('chat.idleHours -> 168 (CONFIG_NORMALIZED)')))
+    assert.ok(warnings.some(line => line.includes('chat.dynamicDailyMax -> 1 (CONFIG_DEFAULTED)')))
+    const count = warnings.length
+    affectConfig({ initiativeGapMinutes: 1 })
+    opportunityChatConfig({ idleHours: 300 })
+    assert.equal(warnings.length, count)
+  } finally {
+    console.warn = originalWarn
+  }
+  console.log('PASS affect 与 chat 数值越界自动截断，诊断限频且不抛异常')
+}
+
+async function verifyFollowup(home) {
+  let at = Date.parse('2026-11-29T04:10:00Z')
+  const full = {
+    self: { mid: '301' },
+    owner: { mid: '302', name: 'Followup Owner' },
+    life: { autonomy: true, draftMode: 'direct', corpusEnabled: false, affect: { initiativeDailyMax: 2 } },
+    share: { enabled: true, via: 'comment' },
+    chat: { followup: true, chance: 1, dailyMax: 1 },
+    night: { windows: [{ start: '00:00', end: '23:59', wakes: 1 }] },
+  }
+  const life = lifeStore(full, { dshHome: home, now: () => at, fullConfig: () => full })
+  const lastAttempt = at - 10 * 60_000
+  const lastInitiative = at - 12 * 60_000
+  await life.tx(({ affect }) => {
+    affect.daily.attempts = 2
+    affect.lastAttemptAt = lastAttempt
+    affect.share.lastInitiativeAt = lastInitiative
+  })
+  const makeTurn = async index => {
+    await life.ingestOwnerMessage({
+      messageId: 'followup-in-' + index, actor: full.owner.mid, text: '你有别的选片办法吗？' + index,
+    })
+    at += 1_000
+    const reply = {
+      channel: 'dm', scene: 'private-reply', target: full.owner.mid,
+      text: '可以先看感兴趣的题材。' + index,
+    }
+    const token = await life.reserve(reply)
+    await life.dispatch(token, async () => ({}))
+    await life.settle(token, { status: 'sent', receipt: 'reply-' + index })
+  }
+  await makeTurn(1)
+  at += 29_999
+  assert.equal(chatOpportunity(life.read(), full, at), null)
+  at += 1
+  const opportunity = chatOpportunity(life.read(), full, at)
+  assert.equal(opportunity.kind, 'followup')
+  assert.equal(life.affectPreview(full).privateChat.eligible, true)
+  const dmText = '还可以用视频的字幕预览，很快就能判断要不要继续。'
+  const worker = createAffectWorker({
+    store: () => life, config: () => full, now: () => at,
+    complete: async ({ stage }) => {
+      if (stage === 'analysis') return JSON.stringify({ topicEffects: [], moodEffects: [], contextHints: [] })
+      if (stage === 'generate') return JSON.stringify({ action: 'send', text: dmText })
+      if (stage === 'coverage-check') return JSON.stringify({ covered: true, quote: dmText })
+      throw Error('unexpected stage: ' + stage)
+    },
+    send: async ({ planId, draftId }) => {
+      const state = life.read()
+      assert.equal(state.affect.pendingInitiative.opportunity.kind, 'followup')
+      assert.ok(state.affect.chatAttempts.includes(opportunity.key))
+      assert.equal(chatOpportunity(state, full, at), null)
+      const request = life.validateAffectPlanRequest(planId, draftId, dmText, full)
+      const token = await life.reserve({ ...request, share: true })
+      await life.dispatch(token, async () => ({}))
+      await life.settle(token, { status: 'sent', receipt: 'followup-1' })
+      return { ok: true }
+    },
+  })
+  assert.deepEqual(await worker.tick(), { status: 'sent' })
+  const after = life.read().affect
+  assert.equal(after.daily.attempts, 2)
+  assert.equal(after.lastAttemptAt, lastAttempt)
+  assert.equal(after.share.lastInitiativeAt, lastInitiative)
+  assert.equal(life.affectStatus().daily.followupAttempts, 1)
+
+  at += 60_000
+  await makeTurn(2)
+  at += 30_000
+  assert.equal(chatOpportunity(life.read(), full, at).kind, 'followup')
+  assert.equal(life.affectPreview(full).privateChat.reason, 'daily-max')
+  assert.equal(await life.claimAffectInitiative(full), null)
+  at += 31 * 60_000
+  assert.equal(life.affectPreview(full).privateChat.reason, 'cooldown')
+  assert.equal(await life.claimAffectInitiative(full), null)
+  at = lastAttempt + 180 * 60_000
+  assert.equal(life.affectPreview(full).privateChat.reason, 'daily-max')
+
+  at += DAY
+  await makeTurn(3)
+  at += 5 * 60_000
+  assert.equal(life.affectStatus().daily.followupAttempts, 0)
+  assert.equal(life.affectPreview(full).privateChat.eligible, true)
+  at += 1
+  assert.equal(chatOpportunity(life.read(), full, at), null)
+  console.log('PASS 普通主动分享冷却且日额度耗尽时补话可发送，仍受每轮一次、独立日额度与 30 秒至 5 分钟窗口限制')
 }
