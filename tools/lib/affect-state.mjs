@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import {chatOpportunity,followupTurn} from './chat-opportunity.mjs'
 import {chatConfig} from './chat-config.mjs'
-import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics} from './affect-engine.mjs'
+import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics,topicKind,repairAffectTopics} from './affect-engine.mjs'
 import {inWindow} from './night-plan.mjs'
 const uid=()=>crypto.randomUUID()
 const enabled=(s,c)=>c.enabled&&c.affect.enabled&&!c.paused&&!s.settings.paused
@@ -92,7 +92,7 @@ function liveJob(s,id,lease,c,at){const a=s.affect,j=a.jobs.find(j=>j.id===id);i
 function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:chatOpportunity(s,full,at)}={}){
   const a=s.affect,chat=chatConfig(full.chat)
   if(!enabled(s,c)||!c.autonomy||a.initiativeBlocked)return 'disabled'
-  if(full.share?.enabled===false||(!opportunity&&String(full.share?.via??'dm')!=='dm'))return 'private-route-unavailable'
+  if(full.share?.enabled===false)return 'private-route-unavailable'
   if(!full.self?.mid||!full.owner?.mid)return 'identity'
   if(!opportunity&&!inWindow(full.night??{},at))return 'outside-window'
   if(a.share.lastInitiativeAt>a.lastOwnerAt&&at-a.share.lastInitiativeAt<DAY)return 'awaiting-owner'
@@ -132,8 +132,7 @@ export function bindAffectSend(s,p,at){
   if(p.channel==='comment'&&p.scene==='public-comment'&&p.share){
     const bv=String(p.video??p.target??'');p.affectTopicRefs=publicTopics(a,at).filter(t=>t.sources.some(e=>e.target===bv)).slice(0,3).map(t=>({topicId:t.id,revision:t.revision}));p.affectPublicShare=true;return
   }
-  if(p.channel!=='dm'||p.scene!=='private-reply')return
-  p.affectTopicRefs=a.topics.filter(t=>selectable(t,at)).sort((x,y)=>y.priority-x.priority).slice(0,3).map(t=>({topicId:t.id,revision:t.revision}))
+  // An ordinary reply has no topic binding. Initiative DMs carry a checked plan.
 }
 export function affectDispatched(s,p){if(p.affectPlanId&&s.affect?.pendingInitiative?.id===p.affectPlanId)s.affect.pendingInitiative.status='dispatching'}
 export function affectSettled(s,p,event,at,c){
@@ -149,10 +148,10 @@ export function affectSettled(s,p,event,at,c){
     const t=a.topics.find(t=>t.id===plan.topicId);if(t&&event){t.lastReceipt=event.receipt;t.lastSentEventId=event.id}
     return
   }
-  if(!event)return
-  const refs=(p.affectTopicRefs??[]).filter(r=>a.topics.some(t=>t.id===r.topicId&&t.revision===r.revision&&!t.creditReleased))
+  if(!event||!p.affectPublicShare)return
+  const refs=(p.affectTopicRefs??[]).filter(r=>a.topics.some(t=>t.id===r.topicId&&t.revision===r.revision&&selectable(t,at)&&publicTopic(t)))
   if(!refs.length)return
-  for(const r of refs){const t=a.topics.find(t=>t.id===r.topicId);t.status='needs-reconcile';t.lastOperationId=p.operationId;t.lastReceipt=event.receipt;t.lastSentEventId=event.id;t.lastDiscussedAt=at;t.reconcile={refs:[r],text:event.text,hash:event.hash,eventId:event.id,operationId:p.operationId,at,attempt:0,initiative:!!p.affectPublicShare,visibility:p.affectPublicShare?'public':'private'}}
+  for(const r of refs){const t=a.topics.find(t=>t.id===r.topicId);t.status='needs-reconcile';t.lastOperationId=p.operationId;t.lastReceipt=event.receipt;t.lastSentEventId=event.id;t.lastDiscussedAt=at;t.reconcile={refs:[r],text:event.text,hash:event.hash,eventId:event.id,operationId:p.operationId,at,attempt:0,initiative:true,visibility:'public'}}
 }
 export function attachAffect(api,cfg){
   const {tx,read,now}=api,c=cfg.affect
@@ -160,7 +159,7 @@ export function attachAffect(api,cfg){
   Object.assign(api,{
     affectContext(scene){return affectContext(read().affect,scene,now(),c)},
     affectStatus(){const a=projected().affect;return {enabled:c.enabled,mood:Math.round(a.mood.value*10)/10,share:Math.round(a.share.value*10)/10,armed:a.share.armed,trigger:c.trigger,openTopics:a.topics.filter(t=>selectable(t,now())).length,publicTopics:publicTopics(a,now()).length,coveragePending:a.topics.filter(t=>t.status==='needs-reconcile').length,topics:a.topics.filter(activeTopic).length,queued:a.jobs.length,backlog:!!a.backlog,archivedUnprocessed:a.archivedUnprocessed??0,initiativeBlocked:a.initiativeBlocked,paused:a.paused,daily:{...a.daily,topicShareAdded:a.daily.shareAdded-a.daily.timeShareAdded},lastReason:a.recentChanges.at(-1)?.code??null,plan:a.pendingInitiative?{id:a.pendingInitiative.id,status:a.pendingInitiative.status}:null}},
-    affectExplain(){const s=projected(),a=s.affect;const recentVideos=s.events.filter(e=>e.kind==='video-read'&&e.origin==='video').slice(-12).map(e=>({id:e.id,at:e.at,seq:e.seq,subtitle:e.data?.subtitle===true,textCharacters:e.text?.length??0,materialKind:videoMaterial(e)?.kind??null}));return {status:api.affectStatus(),recentVideos,cursor:a.cursor,lastAnalysisAt:a.lastAnalysisAt,changes:a.recentChanges.slice(-20),topics:a.topics.filter(activeTopic).map(t=>({id:t.id,summary:t.summary,reasonToShare:t.reasonToShare,status:t.status}))}},
+    affectExplain(){const s=projected(),a=s.affect;const recentVideos=s.events.filter(e=>e.kind==='video-read'&&e.origin==='video').slice(-12).map(e=>({id:e.id,at:e.at,seq:e.seq,subtitle:e.data?.subtitle===true,textCharacters:e.text?.length??0,materialKind:videoMaterial(e)?.kind??null}));return {status:api.affectStatus(),recentVideos,cursor:a.cursor,lastAnalysisAt:a.lastAnalysisAt,changes:a.recentChanges.slice(-20),topics:a.topics.filter(activeTopic).map(t=>({id:t.id,summary:t.summary,reasonToShare:t.reasonToShare,status:t.status,kind:topicKind(t)}))}},
     claimAffectJob(){return tx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
       if(a.jobs.some(j=>j.status==='running'&&j.expiresAt>now()))return null
@@ -181,9 +180,11 @@ export function attachAffect(api,cfg){
       const proposedByType={mood:result.moodEffects.length,topic:result.topicEffects.length,context:result.contextHints.length}
       const proposed=proposedByType.mood+proposedByType.topic+proposedByType.context
       applyEffects(a,result,j,now(),c)
-      const skipped=a.recentChanges.filter(x=>x.jobId===id&&x.decision==='skipped').length
+      const changes=a.recentChanges.filter(x=>x.jobId===id)
+      const skipped=changes.filter(x=>x.decision==='skipped').length
+      const fallbackTopics=changes.filter(x=>x.fallback&&x.code.startsWith('share:')).length
       const applied=proposed-skipped
-      note(a,now(),'analysis-committed',{jobId:id,sourceEventIds:j.sources.map(e=>e.id),sourceSamples:j.sources.map(e=>({id:e.id,characters:Array.from(e.text+(e.tailText??'')).length,truncated:e.truncated,hasTail:!!e.tailText})),resultDigest:hash(raw),proposed,proposedByType,skipped,applied,outcome:proposed===0?'empty':applied?'applied':'no-change',moodDelta:a.mood.value-before.mood,shareDelta:a.share.value-before.share});a.jobs=a.jobs.filter(x=>x.id!==id);return {status:'committed'}
+      note(a,now(),'analysis-committed',{jobId:id,sourceEventIds:j.sources.map(e=>e.id),sourceSamples:j.sources.map(e=>({id:e.id,characters:Array.from(e.text+(e.tailText??'')).length,truncated:e.truncated,hasTail:!!e.tailText})),resultDigest:hash(raw),proposed,proposedByType,skipped,applied,fallbackTopics,outcome:applied||fallbackTopics?'applied':proposed?'no-change':'empty',moodDelta:a.mood.value-before.mood,shareDelta:a.share.value-before.share});a.jobs=a.jobs.filter(x=>x.id!==id);return {status:'committed'}
     })},
     failAffectJob(id,lease,code='AFFECT_ANALYSIS_FAILED',details){return tx(s=>{const a=s.affect,j=a.jobs.find(j=>j.id===id&&j.lease===lease);if(!j||j.status!=='running')return
       j.status='queued';j.notBefore=now()+120000
@@ -192,15 +193,20 @@ export function attachAffect(api,cfg){
         j.sources=j.sources.map(compactRetrySource)
       }
       note(a,now(),/^[A-Z_]+$/.test(code)?code:'AFFECT_ANALYSIS_FAILED',{jobId:id,...(details?{details}:{})})})},
+    repairAffectTopics({apply=false}={}){
+      return apply?tx(s=>repairAffectTopics(s.affect,now())):repairAffectTopics(read().affect??initialAffect(now()),now())
+    },
     claimAffectCoverage({batch=false}={}){return tx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
-      for(const t of a.topics.filter(t=>t.status==='needs-reconcile'&&t.reconcile?.attempt>=2&&(!t.reconcile.expiresAt||t.reconcile.expiresAt<=now()))){
-        if(!t.creditReleased){a.share.value=Math.max(0,a.share.value-t.credit-t.accrualAdded);t.creditReleased=true}
+      const due=a.topics.filter(t=>t.status==='needs-reconcile'&&publicTopic(t)&&t.reconcile?.visibility==='public'&&(!t.reconcile.expiresAt||t.reconcile.expiresAt<=now()))
+      for(const t of due.filter(t=>t.reconcile.attempt>=2)){
+        t.creditReleased=true
         t.status='suppressed';t.suppressionReason='coverage-unresolved';t.revision++;delete t.reconcile;note(a,now(),'coverage-unresolved',{topicId:t.id,operationId:t.lastOperationId})
       }
       if(a.daily.coverage>=c.coverageDailyMax)return null
-      const t=a.topics.find(t=>t.status==='needs-reconcile'&&t.reconcile&&t.reconcile.attempt<2&&(!t.reconcile.expiresAt||t.reconcile.expiresAt<=now())&&t.expiresAt>now());if(!t)return null
-      const group=batch?a.topics.filter(x=>x.status==='needs-reconcile'&&x.reconcile?.operationId===t.reconcile.operationId&&x.reconcile.text===t.reconcile.text&&x.reconcile.attempt<2&&(!x.reconcile.expiresAt||x.reconcile.expiresAt<=now())&&x.expiresAt>now()).slice(0,3):[t]
+      const pending=due.filter(t=>t.status==='needs-reconcile'&&t.reconcile.attempt<2&&t.expiresAt>now())
+      const t=pending[0];if(!t)return null
+      const group=batch?pending.filter(x=>x.reconcile.operationId===t.reconcile.operationId&&x.reconcile.text===t.reconcile.text).slice(0,3):[t]
       const lease=uid();for(const x of group){const r=x.reconcile;r.attempt++;r.lease=lease;r.expiresAt=now()+45000;r.permission=version(s);r.configHash=signature(cfg)}
       a.daily.coverage++;return {...structuredClone(t.reconcile),topic:{id:t.id,revision:t.revision,summary:t.summary},...(group.length>1?{batchTopics:group.map(x=>({id:x.id,revision:x.revision,summary:x.summary}))}:{})}
     })},
@@ -208,7 +214,7 @@ export function attachAffect(api,cfg){
     commitAffectCoverage(job,raw){return tx(s=>{
       const a=s.affect,topics=job.batchTopics??[job.topic],live=[]
       for(const ref of topics){const t=a.topics.find(t=>t.id===ref.id&&t.revision===ref.revision),r=t?.reconcile
-       if(!enabled(s,cfg)||!r||r.lease!==job.lease||r.expiresAt<=now()||r.permission!==version(s)||r.configHash!==signature(cfg)||r.text!==job.text)fail('AFFECT_COVERAGE_STALE')
+       if(!enabled(s,cfg)||!r||!publicTopic(t)||r.visibility!=='public'||r.lease!==job.lease||r.expiresAt<=now()||r.permission!==version(s)||r.configHash!==signature(cfg)||r.text!==job.text)fail('AFFECT_COVERAGE_STALE')
        live.push({t,r})
       }
       let checks
@@ -222,7 +228,7 @@ export function attachAffect(api,cfg){
       return {covered:checks.every(Boolean),checks:topics.map((t,i)=>({topicId:t.id,covered:checks[i]}))}
     })},
     affectPreview(full,env={}){const s=projected(),a=s.affect;if(full.share?.via==='comment'){const reason=!enabled(s,cfg)||full.share?.enabled===false||a.initiativeBlocked?'disabled':!publicTopics(a,now()).length?'no-public-topic':!inWindow(full.night??{},now())?'outside-window':env.busy?'busy':env.networkPaused?'network':null;const at=now(),opportunity=chatOpportunity(s,full,at)
-      const chatReason=opportunity?(planCheck(s,cfg,full,at,null,{opportunity})??(env.busy?'busy':env.networkPaused?'network':null)):'no-chat-opportunity'
+      const chatReason=planCheck(s,cfg,full,at,null,{opportunity})??(env.busy?'busy':env.networkPaused?'network':null)
       return {eligible:!reason,reason,mode:'scheduled-browse-comment',privateChat:{eligible:!chatReason,reason:chatReason,kind:opportunity?.kind??null},status:api.affectStatus()}}const reason=planCheck(s,cfg,full,now(),null);return {eligible:!reason&&!env.busy&&!env.networkPaused,reason:reason??(env.busy?'busy':env.networkPaused?'network':null),status:api.affectStatus()}},
     claimAffectInitiative(full,env={}){return tx(s=>{
       const a=s.affect;advance(a,now(),c,{paused:!enabled(s,cfg)})

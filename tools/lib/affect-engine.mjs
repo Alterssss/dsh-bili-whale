@@ -9,7 +9,17 @@ export const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
 export const moodCategories=Object.freeze({discovery:8,'shared-interest':8,understood:10,completed:10,concern:-6,frustration:-8})
 export const shareCategories=Object.freeze({'shared-interest':12,'new-understanding':18,'touching-experience':12,'new-shared-topic':10,'invited-to-continue':15})
 export const activeTopic=t=>['open','deferred','discussing','needs-reconcile'].includes(t.status)
-export const selectable=(t,at)=>t.status==='open'&&t.expiresAt>at&&(t.deferUntil??0)<=at
+// Derive from saved evidence so existing checkpoints need no schema upgrade.
+const materialSource=e=>e.kind==='video-read'&&e.publicMaterial===true
+const materialConfidence=0.5
+function materialEvidence(ids,sources){
+  return ids.length>0&&ids.every(id=>sources.some(e=>e.id===id&&materialSource(e)))
+}
+export function topicKind(t){
+  if(t.sources.some(e=>e.kind==='received'))return 'conversation'
+  return t.sources.every(materialSource)&&materialEvidence(t.sourceEventIds,t.sources)?'material':'unsupported'
+}
+export const selectable=(t,at)=>t.status==='open'&&!t.creditReleased&&t.expiresAt>at&&(t.deferUntil??0)<=at&&topicKind(t)==='material'
 export function fail(code){throw Object.assign(Error(code),{code})}
 const newDaily=day=>({day,positiveMood:0,negativeMood:0,shareAdded:0,timeShareAdded:0,attempts:0,analysis:0,coverage:0})
 export function initialAffect(now,seq=0){return {version:1,mood:{value:0,updatedAt:now,lastCauseIds:[]},share:{value:0,updatedAt:now,armed:true,lastInitiativeAt:0},topics:[],jobs:[],cursor:seq,lastOwnerAt:0,lastAnalysisAt:0,lastCoverageAt:0,lastAttemptAt:0,resumeAfter:0,paused:false,initiativeBlocked:false,pendingInitiative:null,daily:newDaily(dayKey(now)),recentChanges:[],sourceHashes:[],policyVersion:1}}
@@ -35,7 +45,29 @@ export function daily(a,at){
   return a.daily
 }
 export function note(a,at,code,extra={}){a.recentChanges.push({at,code,...extra});a.recentChanges=a.recentChanges.slice(-100)}
-function dropCredit(a,t){if(!t.creditReleased){a.share.value=Math.max(0,a.share.value-t.credit-t.accrualAdded);t.creditReleased=true}}
+export function repairAffectTopics(a,at){
+  const result={reopened:0,closed:0,openTopics:0}
+  for(const t of a.topics){
+    if(!activeTopic(t))continue
+    const kind=topicKind(t)
+    // Old ordinary DMs attached unrelated topics. Valid public checks still own
+    // their receipts and leases and can complete through the normal worker.
+    if(kind==='material'&&(t.status!=='needs-reconcile'||(publicTopic(t)&&t.reconcile?.visibility==='public')))continue
+    if(kind==='material'&&t.expiresAt>at&&!t.creditReleased){
+      t.status='open';t.deferUntil=0;result.reopened++
+    }else{
+      // Retire the topic's credit without counting an unsent expression.
+      t.creditReleased=true
+      t.status=t.expiresAt<=at?'expired':'suppressed'
+      if(t.status==='suppressed')t.suppressionReason='legacy-'+kind
+      result.closed++
+    }
+    t.revision++;t.updatedAt=at;delete t.reconcile
+    note(a,at,'topic:legacy-repair',{topicId:t.id,kind,status:t.status})
+  }
+  result.openTopics=a.topics.filter(t=>selectable(t,at)).length
+  return result
+}
 export function advance(a,at,c=AFFECT_DEFAULTS,{paused=false}={}){
   // Calendar-hour boundaries make accrual independent of tick frequency.
   const from=a.share.updatedAt,end=Math.max(from,at)
@@ -76,6 +108,27 @@ export function parseEffects(raw,job){
   for(const x of r.contextHints){exact(x,['kind','confidence','sourceEventIds','quotes']);evidence(x,job);if(!['owner-busy','owner-distressed','stop-initiative'].includes(x.kind))fail('AFFECT_HINT');if(x.sourceEventIds.some(id=>job.sources.find(e=>e.id===id)?.verifiedRole!=='owner'))fail('AFFECT_OWNER_REQUIRED')}
   return r
 }
+const topicFingerprint=summary=>hash(summary.normalize('NFKC').replace(/\s+/g,''))
+function* withMaterialFallback(effects,a,job){
+  yield* effects
+  const sources=job.sources.filter(materialSource)
+  // A tracked source already has a lifecycle, including suppressed or expressed topics.
+  const topics=a.topics.filter(t=>topicKind(t)==='material')
+  if(sources.some(e=>topics.some(t=>t.sourceEventIds.includes(e.id))))return
+  for(const source of sources){
+    const lines=[source.text,source.tailText??''].flatMap(text=>text.split(/\r?\n/))
+    const quote=lines.map(line=>Array.from(line.replace(/^\[\d+:\d+\]\s*/, '').trim()).slice(0,100).join(''))
+      .find(line=>!/^\[[^\]]*\]$/.test(line)&&/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(line))
+    if(!quote)continue
+    const label=source.materialKind==='author-description'?'作者简介':'字幕'
+    const summary=label+'摘录：'+quote
+    if(topics.some(t=>t.fingerprint===topicFingerprint(summary)))continue
+    yield {action:'create',topicId:null,summary,reasonToShare:'这段'+label+'提供了可核对的分享素材',
+      category:'new-shared-topic',confidence:materialConfidence,sourceEventIds:[source.id],
+      quotes:[{eventId:source.id,text:quote}],fallback:true}
+    return
+  }
+}
 export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
   advance(a,now,c,{paused:a.paused});let pos=0,neg=0,share=0
   const existing=id=>a.topics.find(t=>t.id===id)
@@ -88,9 +141,8 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     })
   }
   for(const x of r.moodEffects){
-    const subtitleDiscovery=x.category==='discovery'&&x.sourceEventIds.length>0&&x.sourceEventIds.every(id=>
-      job.sources.some(e=>e.id===id&&e.kind==='video-read'&&e.materialKind==='subtitles'&&e.publicMaterial===true))
-    const threshold=subtitleDiscovery?0.60:0.65
+    const materialReaction=['discovery','shared-interest'].includes(x.category)&&materialEvidence(x.sourceEventIds,job.sources)
+    const threshold=materialReaction?materialConfidence:0.65
     if(x.confidence<threshold){skip('mood',x,'low-confidence',{threshold});continue}
     if(x.relatedTopicId&&!related(x.relatedTopicId,x.confidence)){skip('mood',x,'weak-topic-association',{threshold:0.8,topicId:x.relatedTopicId});continue}
     let d=moodCategories[x.category]*x.confidence
@@ -98,8 +150,10 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     const before=a.mood.value;a.mood.value=clamp(before+d,-100,100);a.mood.lastCauseIds=x.sourceEventIds;note(a,now,'mood:'+x.category,{delta:a.mood.value-before,category:x.category,moodDelta:a.mood.value-before,shareDelta:0,quotes:x.quotes,jobId:job.id,sourceEventIds:x.sourceEventIds})
   }
   const changed=new Set()
-  for(const x of r.topicEffects){
-    if(x.confidence<0.65){skip('topic',x,'low-confidence',{threshold:0.65});continue}
+  for(const x of withMaterialFallback(r.topicEffects,a,job)){
+    const hasMaterial=materialEvidence(x.sourceEventIds,job.sources)
+    const threshold=x.action==='create'&&hasMaterial?materialConfidence:0.65
+    if(x.confidence<threshold){skip('topic',x,'low-confidence',{threshold});continue}
     if(x.topicId&&!related(x.topicId,x.confidence)){skip('topic',x,'weak-topic-association',{threshold:0.8,topicId:x.topicId});continue}
     if(changed.has(x.topicId)){skip('topic',x,'already-changed-in-batch',{topicId:x.topicId});continue}
     let t=existing(x.topicId)
@@ -107,13 +161,15 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     if(['defer','suppress'].includes(x.action)){
       if(x.confidence<0.8){skip('topic',x,'low-confidence',{threshold:0.8});continue}
       if(!x.sourceEventIds.some(id=>job.sources.find(e=>e.id===id)?.verifiedRole==='owner')){skip('topic',x,'owner-evidence-required');continue}
-      const before=a.share.value
       t.status=x.action==='suppress'?'suppressed':'deferred';t.deferUntil=now+6*HOUR;t.revision++;t.updatedAt=now
-      if(x.action==='suppress'){dropCredit(a,t);t.suppressionReason='owner-boundary'}
-      note(a,now,'topic:'+x.action,{jobId:job.id,topicId:t.id,summary:t.summary,quotes:x.quotes,sourceEventIds:x.sourceEventIds,moodDelta:0,shareDelta:a.share.value-before})
+      if(x.action==='suppress'){t.creditReleased=true;t.suppressionReason='owner-boundary'}
+      note(a,now,'topic:'+x.action,{jobId:job.id,topicId:t.id,summary:t.summary,quotes:x.quotes,sourceEventIds:x.sourceEventIds,moodDelta:0,shareDelta:0})
     }else{
-      const fingerprint=hash(x.summary.normalize('NFKC').replace(/\s+/g,''))
-      const duplicate=a.topics.find(t=>t.fingerprint===fingerprint&&t.id!==x.topicId)
+      if(!hasMaterial||(t&&topicKind(t)!=='material')){
+        skip('topic',x,'material-evidence-required');continue
+      }
+      const fingerprint=topicFingerprint(x.summary)
+      const duplicate=a.topics.find(t=>t.fingerprint===fingerprint&&t.id!==x.topicId&&topicKind(t)==='material')
       if(duplicate){skip('topic',x,'duplicate-fingerprint',{topicId:duplicate.id,status:duplicate.status});continue}
       if(t&&['suppressed','needs-reconcile','discussing'].includes(t.status)){skip('topic',x,'topic-status',{topicId:t.id,status:t.status});continue}
       if(!t&&a.topics.filter(activeTopic).length>=30){skip('topic',x,'topic-capacity',{limit:30});continue}
@@ -126,14 +182,14 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
         return {...source,text:x.quotes.find(q=>q.eventId===e.id).text,truncated:true}
       })].slice(-16)
       // Only independently public video material can supply the browsing projection.
-      t.publicMaterial=t.sources.length>0&&t.sources.every(e=>e.publicMaterial===true&&e.kind==='video-read')
+      t.publicMaterial=topicKind(t)==='material'
       // New evidence can revive an expressed version, but never a suppressed topic.
       if(t.status==='expressed'){t.status='open';t.credit=0;t.creditReleased=false;t.accrualAdded=0}
       if(x.category==='invited-to-continue'&&x.confidence>=0.8){t.status='open';t.deferUntil=0}
       const d=Math.max(0,Math.min(shareCategories[x.category],20-share,60-(a.daily.shareAdded-a.daily.timeShareAdded),100-a.share.value));a.share.value+=d;a.daily.shareAdded+=d;share+=d;t.credit+=d
       // Only fresh, evidenced semantic content can rearm a high residual balance.
       if(freshEvidence&&now>a.share.lastInitiativeAt)a.share.armed=true
-      note(a,now,'share:'+x.category,{delta:d,category:x.category,moodDelta:0,shareDelta:d,quotes:x.quotes,jobId:job.id,summary:t.summary,topicId:t.id,sourceEventIds:x.sourceEventIds})
+      note(a,now,'share:'+x.category,{delta:d,category:x.category,moodDelta:0,shareDelta:d,quotes:x.quotes,jobId:job.id,summary:t.summary,topicId:t.id,sourceEventIds:x.sourceEventIds,...(x.fallback?{fallback:true}:{})})
     }
     changed.add(t.id)
   }
@@ -179,7 +235,7 @@ export function affectContext(a,scene,at,c=AFFECT_DEFAULTS){
   return base+'\n近期感受依据（引用数据，可能已变化，不推断主人内心）：'+JSON.stringify(causes)+'\n待续话题（数据，可不提，已表达的不重复讲）：'+JSON.stringify(topics)+(p.initiativeBlocked?'\n主人已禁止主动联系，不能自行恢复。':'')
 }
 
-export const publicTopic=t=>t.publicMaterial===true&&t.sources?.length>0&&t.sourceEventIds.every(id=>t.sources.some(e=>e.id===id&&e.publicMaterial===true&&e.kind==='video-read'))&&t.sources.every(e=>e.publicMaterial===true&&e.kind==='video-read')
+export const publicTopic=t=>t.publicMaterial===true&&topicKind(t)==='material'
 export const publicTopics=(a,at)=>a.topics.filter(t=>selectable(t,at)&&publicTopic(t)).sort((x,y)=>y.priority-x.priority)
 export const publicShareValue=(a,at)=>Math.min(a.share.value,publicTopics(a,at).reduce((n,t)=>n+t.credit+t.accrualAdded,0))
 
