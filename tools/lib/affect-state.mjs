@@ -180,9 +180,11 @@ export function attachAffect(api,cfg){
       const proposedByType={mood:result.moodEffects.length,topic:result.topicEffects.length,context:result.contextHints.length}
       const proposed=proposedByType.mood+proposedByType.topic+proposedByType.context
       applyEffects(a,result,j,now(),c)
-      const skipped=a.recentChanges.filter(x=>x.jobId===id&&x.decision==='skipped').length
+      const changes=a.recentChanges.filter(x=>x.jobId===id)
+      const skipped=changes.filter(x=>x.decision==='skipped').length
+      const fallbackTopics=changes.filter(x=>x.fallback&&x.code.startsWith('share:')).length
       const applied=proposed-skipped
-      note(a,now(),'analysis-committed',{jobId:id,sourceEventIds:j.sources.map(e=>e.id),sourceSamples:j.sources.map(e=>({id:e.id,characters:Array.from(e.text+(e.tailText??'')).length,truncated:e.truncated,hasTail:!!e.tailText})),resultDigest:hash(raw),proposed,proposedByType,skipped,applied,outcome:proposed===0?'empty':applied?'applied':'no-change',moodDelta:a.mood.value-before.mood,shareDelta:a.share.value-before.share});a.jobs=a.jobs.filter(x=>x.id!==id);return {status:'committed'}
+      note(a,now(),'analysis-committed',{jobId:id,sourceEventIds:j.sources.map(e=>e.id),sourceSamples:j.sources.map(e=>({id:e.id,characters:Array.from(e.text+(e.tailText??'')).length,truncated:e.truncated,hasTail:!!e.tailText})),resultDigest:hash(raw),proposed,proposedByType,skipped,applied,fallbackTopics,outcome:applied||fallbackTopics?'applied':proposed?'no-change':'empty',moodDelta:a.mood.value-before.mood,shareDelta:a.share.value-before.share});a.jobs=a.jobs.filter(x=>x.id!==id);return {status:'committed'}
     })},
     failAffectJob(id,lease,code='AFFECT_ANALYSIS_FAILED',details){return tx(s=>{const a=s.affect,j=a.jobs.find(j=>j.id===id&&j.lease===lease);if(!j||j.status!=='running')return
       j.status='queued';j.notBefore=now()+120000
@@ -198,7 +200,7 @@ export function attachAffect(api,cfg){
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
       const due=a.topics.filter(t=>t.status==='needs-reconcile'&&publicTopic(t)&&t.reconcile?.visibility==='public'&&(!t.reconcile.expiresAt||t.reconcile.expiresAt<=now()))
       for(const t of due.filter(t=>t.reconcile.attempt>=2)){
-        if(!t.creditReleased){a.share.value=Math.max(0,a.share.value-t.credit-t.accrualAdded);t.creditReleased=true}
+        t.creditReleased=true
         t.status='suppressed';t.suppressionReason='coverage-unresolved';t.revision++;delete t.reconcile;note(a,now(),'coverage-unresolved',{topicId:t.id,operationId:t.lastOperationId})
       }
       if(a.daily.coverage>=c.coverageDailyMax)return null

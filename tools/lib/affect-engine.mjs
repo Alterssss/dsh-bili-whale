@@ -11,6 +11,7 @@ export const shareCategories=Object.freeze({'shared-interest':12,'new-understand
 export const activeTopic=t=>['open','deferred','discussing','needs-reconcile'].includes(t.status)
 // Derive from saved evidence so existing checkpoints need no schema upgrade.
 const materialSource=e=>e.kind==='video-read'&&e.publicMaterial===true
+const materialConfidence=0.5
 function materialEvidence(ids,sources){
   return ids.length>0&&ids.every(id=>sources.some(e=>e.id===id&&materialSource(e)))
 }
@@ -44,7 +45,6 @@ export function daily(a,at){
   return a.daily
 }
 export function note(a,at,code,extra={}){a.recentChanges.push({at,code,...extra});a.recentChanges=a.recentChanges.slice(-100)}
-function dropCredit(a,t){if(!t.creditReleased){a.share.value=Math.max(0,a.share.value-t.credit-t.accrualAdded);t.creditReleased=true}}
 export function repairAffectTopics(a,at){
   const result={reopened:0,closed:0,openTopics:0}
   for(const t of a.topics){
@@ -56,7 +56,8 @@ export function repairAffectTopics(a,at){
     if(kind==='material'&&t.expiresAt>at&&!t.creditReleased){
       t.status='open';t.deferUntil=0;result.reopened++
     }else{
-      dropCredit(a,t)
+      // Retire the topic's credit without counting an unsent expression.
+      t.creditReleased=true
       t.status=t.expiresAt<=at?'expired':'suppressed'
       if(t.status==='suppressed')t.suppressionReason='legacy-'+kind
       result.closed++
@@ -107,6 +108,27 @@ export function parseEffects(raw,job){
   for(const x of r.contextHints){exact(x,['kind','confidence','sourceEventIds','quotes']);evidence(x,job);if(!['owner-busy','owner-distressed','stop-initiative'].includes(x.kind))fail('AFFECT_HINT');if(x.sourceEventIds.some(id=>job.sources.find(e=>e.id===id)?.verifiedRole!=='owner'))fail('AFFECT_OWNER_REQUIRED')}
   return r
 }
+const topicFingerprint=summary=>hash(summary.normalize('NFKC').replace(/\s+/g,''))
+function* withMaterialFallback(effects,a,job){
+  yield* effects
+  const sources=job.sources.filter(materialSource)
+  // A tracked source already has a lifecycle, including suppressed or expressed topics.
+  const topics=a.topics.filter(t=>topicKind(t)==='material')
+  if(sources.some(e=>topics.some(t=>t.sourceEventIds.includes(e.id))))return
+  for(const source of sources){
+    const lines=[source.text,source.tailText??''].flatMap(text=>text.split(/\r?\n/))
+    const quote=lines.map(line=>Array.from(line.replace(/^\[\d+:\d+\]\s*/, '').trim()).slice(0,100).join(''))
+      .find(line=>!/^\[[^\]]*\]$/.test(line)&&/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(line))
+    if(!quote)continue
+    const label=source.materialKind==='author-description'?'作者简介':'字幕'
+    const summary=label+'摘录：'+quote
+    if(topics.some(t=>t.fingerprint===topicFingerprint(summary)))continue
+    yield {action:'create',topicId:null,summary,reasonToShare:'这段'+label+'提供了可核对的分享素材',
+      category:'new-shared-topic',confidence:materialConfidence,sourceEventIds:[source.id],
+      quotes:[{eventId:source.id,text:quote}],fallback:true}
+    return
+  }
+}
 export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
   advance(a,now,c,{paused:a.paused});let pos=0,neg=0,share=0
   const existing=id=>a.topics.find(t=>t.id===id)
@@ -119,9 +141,8 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     })
   }
   for(const x of r.moodEffects){
-    const subtitleDiscovery=x.category==='discovery'&&x.sourceEventIds.length>0&&x.sourceEventIds.every(id=>
-      job.sources.some(e=>e.id===id&&e.kind==='video-read'&&e.materialKind==='subtitles'&&e.publicMaterial===true))
-    const threshold=subtitleDiscovery?0.60:0.65
+    const materialReaction=['discovery','shared-interest'].includes(x.category)&&materialEvidence(x.sourceEventIds,job.sources)
+    const threshold=materialReaction?materialConfidence:0.65
     if(x.confidence<threshold){skip('mood',x,'low-confidence',{threshold});continue}
     if(x.relatedTopicId&&!related(x.relatedTopicId,x.confidence)){skip('mood',x,'weak-topic-association',{threshold:0.8,topicId:x.relatedTopicId});continue}
     let d=moodCategories[x.category]*x.confidence
@@ -129,8 +150,10 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     const before=a.mood.value;a.mood.value=clamp(before+d,-100,100);a.mood.lastCauseIds=x.sourceEventIds;note(a,now,'mood:'+x.category,{delta:a.mood.value-before,category:x.category,moodDelta:a.mood.value-before,shareDelta:0,quotes:x.quotes,jobId:job.id,sourceEventIds:x.sourceEventIds})
   }
   const changed=new Set()
-  for(const x of r.topicEffects){
-    if(x.confidence<0.65){skip('topic',x,'low-confidence',{threshold:0.65});continue}
+  for(const x of withMaterialFallback(r.topicEffects,a,job)){
+    const hasMaterial=materialEvidence(x.sourceEventIds,job.sources)
+    const threshold=x.action==='create'&&hasMaterial?materialConfidence:0.65
+    if(x.confidence<threshold){skip('topic',x,'low-confidence',{threshold});continue}
     if(x.topicId&&!related(x.topicId,x.confidence)){skip('topic',x,'weak-topic-association',{threshold:0.8,topicId:x.topicId});continue}
     if(changed.has(x.topicId)){skip('topic',x,'already-changed-in-batch',{topicId:x.topicId});continue}
     let t=existing(x.topicId)
@@ -138,15 +161,14 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     if(['defer','suppress'].includes(x.action)){
       if(x.confidence<0.8){skip('topic',x,'low-confidence',{threshold:0.8});continue}
       if(!x.sourceEventIds.some(id=>job.sources.find(e=>e.id===id)?.verifiedRole==='owner')){skip('topic',x,'owner-evidence-required');continue}
-      const before=a.share.value
       t.status=x.action==='suppress'?'suppressed':'deferred';t.deferUntil=now+6*HOUR;t.revision++;t.updatedAt=now
-      if(x.action==='suppress'){dropCredit(a,t);t.suppressionReason='owner-boundary'}
-      note(a,now,'topic:'+x.action,{jobId:job.id,topicId:t.id,summary:t.summary,quotes:x.quotes,sourceEventIds:x.sourceEventIds,moodDelta:0,shareDelta:a.share.value-before})
+      if(x.action==='suppress'){t.creditReleased=true;t.suppressionReason='owner-boundary'}
+      note(a,now,'topic:'+x.action,{jobId:job.id,topicId:t.id,summary:t.summary,quotes:x.quotes,sourceEventIds:x.sourceEventIds,moodDelta:0,shareDelta:0})
     }else{
-      if(!materialEvidence(x.sourceEventIds,job.sources)||t&&topicKind(t)!=='material'){
+      if(!hasMaterial||(t&&topicKind(t)!=='material')){
         skip('topic',x,'material-evidence-required');continue
       }
-      const fingerprint=hash(x.summary.normalize('NFKC').replace(/\s+/g,''))
+      const fingerprint=topicFingerprint(x.summary)
       const duplicate=a.topics.find(t=>t.fingerprint===fingerprint&&t.id!==x.topicId&&topicKind(t)==='material')
       if(duplicate){skip('topic',x,'duplicate-fingerprint',{topicId:duplicate.id,status:duplicate.status});continue}
       if(t&&['suppressed','needs-reconcile','discussing'].includes(t.status)){skip('topic',x,'topic-status',{topicId:t.id,status:t.status});continue}
@@ -167,7 +189,7 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
       const d=Math.max(0,Math.min(shareCategories[x.category],20-share,60-(a.daily.shareAdded-a.daily.timeShareAdded),100-a.share.value));a.share.value+=d;a.daily.shareAdded+=d;share+=d;t.credit+=d
       // Only fresh, evidenced semantic content can rearm a high residual balance.
       if(freshEvidence&&now>a.share.lastInitiativeAt)a.share.armed=true
-      note(a,now,'share:'+x.category,{delta:d,category:x.category,moodDelta:0,shareDelta:d,quotes:x.quotes,jobId:job.id,summary:t.summary,topicId:t.id,sourceEventIds:x.sourceEventIds})
+      note(a,now,'share:'+x.category,{delta:d,category:x.category,moodDelta:0,shareDelta:d,quotes:x.quotes,jobId:job.id,summary:t.summary,topicId:t.id,sourceEventIds:x.sourceEventIds,...(x.fallback?{fallback:true}:{})})
     }
     changed.add(t.id)
   }

@@ -25,7 +25,7 @@ async function verify() {
   const full = {
     self: { mid: '101' },
     owner: { mid: '202', name: 'Fixture Owner' },
-    life: { autonomy: true, draftMode: 'direct', corpusEnabled: false, affect: { trigger: 50 } },
+    life: { autonomy: true, draftMode: 'direct', corpusEnabled: false, affect: { trigger: 50, shareDecayPerHour: 0 } },
     share: { enabled: true, via: 'comment' },
     chat: { followup: false, idle: false },
     night: { windows: [{ start: '00:00', end: '23:59', wakes: 1 }] },
@@ -81,10 +81,20 @@ async function verify() {
     at += 121_000
     const material = await life.claimAffectJob()
     assert.equal(material.sources.length, 2)
-    await commit(material, material.sources.map(source => topicEffect({ sources: [source] }, source.text)))
+    const materialEffects = material.sources.map(source => topicEffect({ sources: [source] }, source.text,
+      { confidence: 0.60 }))
+    await commit(material, materialEffects, [{
+      category: 'shared-interest', confidence: 0.55, sourceEventIds: materialEffects[0].sourceEventIds,
+      quotes: materialEffects[0].quotes, relatedTopicId: null,
+    }])
+    const materialAnalysis = life.read().affect.recentChanges.at(-1)
+    assert.ok(Math.abs(materialAnalysis.moodDelta - 4.4) < 1e-9)
+    assert.equal(materialAnalysis.applied, 3)
+    assert.equal(materialAnalysis.fallbackTopics, 0)
     const [privateTopic, publicTopic] = life.read().affect.topics
     assert.equal(topicKind(privateTopic), 'material')
     assert.equal(life.affectStatus().openTopics, 2)
+    console.log('PASS 有效字幕在真机出现的 0.60 / 0.55 置信度下建题并提升心情')
 
     // Normal replies, including requests reserved by an older process, carry no coverage forward.
     const reply = { channel: 'dm', scene: 'private-reply', target: full.owner.mid, text: '今天的天气确实不错' }
@@ -115,7 +125,7 @@ async function verify() {
       legacy.reconcile = { visibility: 'private', lease: 'old-private-check' }
       for (let index = 0; index < 12; index++) {
         affect.topics.push({
-          ...structuredClone(legacy), id: 'legacy-chat-' + index, credit: 1, accrualAdded: 0,
+          ...structuredClone(legacy), id: 'legacy-chat-' + index, credit: 12, accrualAdded: 8,
           expiresAt: index === 0 ? at - 1 : at + DAY,
           sourceEventIds: [ownerEvent.id], sources: conversation.sources,
         })
@@ -137,8 +147,9 @@ async function verify() {
     assert.equal(oldChat.status, 'suppressed')
     assert.equal(oldChat.reconcile, undefined)
     assert.equal(selectable({ ...oldChat, status: 'open', creditReleased: false }, at), false)
-    assert.equal(saved.share.value, 68)
-    console.log('PASS 13 条旧核对结案，预览只读，重复执行不写入，有效公开核对保留')
+    assert.equal(oldChat.creditReleased, true)
+    assert.equal(saved.share.value, 80)
+    console.log('PASS 13 条旧核对结案且分享欲保持 80，预览只读，重复执行不写入，有效公开核对保留')
 
     assert.equal(life.affectPreview(full).privateChat.eligible, true)
     assert.equal(life.affectPreview({ ...full, share: { ...full.share, enabled: false } }).privateChat.reason,
@@ -172,6 +183,65 @@ async function verify() {
     assert.equal(life.affectStatus().coveragePending, 0)
     assert.ok(life.affectStatus().share < saved.share.value)
     console.log('PASS 公开评论与主动私信在 via=comment 下均完成发送回执、核对与结算（离线模拟）')
+
+    const fallbackVideo = await life.record('video-read', {
+      origin: 'video', target: 'BV0000000003',
+      text: '[P1]\n[00:04] [音乐]\n[00:07] 作者把颜色分成三层逐步叠加',
+      data: { subtitle: true },
+    })
+    at += 121_000
+    const fallbackJob = await life.claimAffectJob()
+    await commit(fallbackJob, [topicEffect(fallbackJob, '置信度过低的模型提案', { confidence: 0.1 })])
+    const fallbackState = life.read().affect
+    const fallbackTopic = fallbackState.topics.find(t => t.sourceEventIds.includes(fallbackVideo.id))
+    assert.ok(fallbackTopic && selectable(fallbackTopic, at))
+    assert.equal(fallbackTopic.summary, '字幕摘录：作者把颜色分成三层逐步叠加')
+    assert.equal(fallbackState.recentChanges.at(-1).fallbackTopics, 1)
+    assert.equal(fallbackState.recentChanges.at(-1).outcome, 'applied')
+    assert.ok(!fallbackState.topics.some(t => t.summary === '置信度过低的模型提案'))
+
+    const title = '同一镜头的三种布光'
+    const description = '影片展示了同一镜头的三种布光方式，并逐步对比每种方式带来的阴影变化与主体轮廓。'
+      + '最后一段解释如何用柔光降低反差。'
+    const descriptionVideo = await life.record('video-read', {
+      origin: 'video', target: 'BV0000000004', text: title + '\n' + description,
+      data: { title, subtitle: false },
+    })
+    at += 121_000
+    const emptyJob = await life.claimAffectJob()
+    await commit(emptyJob, [])
+    const descriptionTopic = life.read().affect.topics.find(t => t.sourceEventIds.includes(descriptionVideo.id))
+    assert.ok(descriptionTopic && selectable(descriptionTopic, at))
+    assert.equal(descriptionTopic.summary, '作者简介摘录：' + description)
+    console.log('PASS 模型提案过低或为空时，字幕及作者简介都可用逐字摘录建题')
+
+    await life.tx(({ affect }) => {
+      const topic = affect.topics.find(t => t.id === fallbackTopic.id)
+      topic.status = 'needs-reconcile'
+      topic.reconcile = { visibility: 'public', attempt: 2 }
+    })
+    const shareBeforeClose = life.read().affect.share.value
+    assert.equal(await life.claimAffectCoverage(), null)
+    const closed = life.read().affect.topics.find(t => t.id === fallbackTopic.id)
+    assert.equal(closed.status, 'suppressed')
+    assert.equal(closed.suppressionReason, 'coverage-unresolved')
+    assert.equal(closed.creditReleased, true)
+    assert.equal(life.read().affect.share.value, shareBeforeClose)
+
+    await life.ingestOwnerMessage({
+      messageId: 'owner-stop-topic', actor: full.owner.mid, text: '请停止讨论这个布光视频',
+    })
+    at += 121_000
+    const suppressJob = await life.claimAffectJob()
+    assert.ok(suppressJob.topics.some(t => t.id === descriptionTopic.id))
+    await commit(suppressJob, [topicEffect(suppressJob, null, {
+      action: 'suppress', topicId: descriptionTopic.id,
+    })])
+    const suppressed = life.read().affect.topics.find(t => t.id === descriptionTopic.id)
+    assert.equal(suppressed.status, 'suppressed')
+    assert.equal(suppressed.suppressionReason, 'owner-boundary')
+    assert.equal(life.read().affect.share.value, shareBeforeClose)
+    console.log('PASS 覆盖核对重试耗尽和主人要求停止均结案，不扣分享欲')
   } finally {
     await rm(home, { recursive: true, force: true })
   }
