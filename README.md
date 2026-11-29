@@ -175,6 +175,7 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 
 - 由**后台日记工作器**从真实来源生成（公开来源与私人来源分开）
 - 两个 Markdown 是**从已提交日记事件派生的视图**，可随时重建（`life diary-render`）
+- 私人日记取消每日篇数上限，保留 30 分钟冷却与来源防抖；公开日记维持每日 4 篇上限
 - 开启「推送公开日记」后，新的公开日记提交成功会按通知渠道**推送一次**；私人日记永不推送
 
 ```powershell
@@ -362,6 +363,7 @@ node --unhandled-rejections=strict scripts/verify-affect-topics.mjs
 node --unhandled-rejections=strict scripts/verify-social-dynamic.mjs
 node --unhandled-rejections=strict scripts/verify-formation-heal.mjs
 node --unhandled-rejections=strict scripts/verify-core-smoke.mjs
+node --unhandled-rejections=strict scripts/verify-diary-quota.mjs
 node --unhandled-rejections=strict scripts/verify-p2-prs.mjs
 ```
 

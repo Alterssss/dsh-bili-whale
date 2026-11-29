@@ -22,6 +22,10 @@
 - 补话改用 `chat.dailyMax` 独立日额度，保留每轮一次与回复后 30 秒–5 分钟窗口；补话发送不刷新普通主动分享冷却，普通主动分享仍按原有冷却和日额度判断。日计数由既有 `chatAttempts` 派生，无需迁移 checkpoint。
 - `dmTick` 失败日志追加 `dm-await` 的 stderr 摘要，便于区分锁占用与接口异常；摘要先脱敏、压缩空白并截断到 300 字，不改变轮询、退避或交付状态链。
 
+### 日记额度
+
+- 私人日记取消每日篇数上限，保留 30 分钟冷却与来源防抖；公开日记维持每日 4 篇上限。
+
 ### 视频原片缓存与音频 / 运动分析（#90 / #82）
 
 - `watch-video` 原片由 `<bvid>-<时间戳>.mp4` 改为 **`<bvid>-<cid>.mp4`**，以 `bvid + cid` 区分分 P；已有文件大小符合 `playurl` 返回值时复用，`--refresh` 强制重下。抽帧图片仍按时间戳命名，旧文件不自动迁移或批量删除。
@@ -39,6 +43,7 @@
 
 - 新增或扩充 `verify-affect-topics.mjs`、`verify-social-dynamic.mjs`、`verify-formation-heal.mjs`，覆盖话题分类与低置信度兜底、未表达结案、双轨分享、自主动态、配置截断、补话独立额度和归纳自愈。
 - 新增 `verify-core-smoke.mjs`：在临时 HOME 中验证 lifeStore 原子事务与重载、日记状态流转与 Markdown 渲染、CLI help 和未知命令分发，全程禁止网络。
+- 新增 `verify-diary-quota.mjs`：为私人日记取消每日篇数上限、公开日记维持每日 4 篇上限提供离线回归。
 - 新增 `verify-p2-prs.mjs`：完全离线覆盖 #90 / #82 / #84 的缓存选择、只读兜底、跨 P 隔离、CLI 分发与数字参数拦截。
 - 保留 `verify-79-81-85.mjs` 的日记、动态和真实 ffmpeg 抽帧回归；各脚本均可作为仓库常驻验收入口。
 - 新增 `check-release.mjs`：可检查当前仓库、已解压目录或 release zip，验证必需条目、`lib/` / `tools/` 的相对依赖和全量 JS/MJS 语法；正式发布流程生成的新 zip 也需单独复验。
