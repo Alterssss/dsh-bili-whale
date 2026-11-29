@@ -1,6 +1,5 @@
 import crypto from 'node:crypto'
-import {chatOpportunity,followupTurn} from './chat-opportunity.mjs'
-import {chatConfig} from './chat-config.mjs'
+import {chatOpportunity,followupTurn,followupAttemptsToday,opportunityChatConfig} from './chat-opportunity.mjs'
 import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics,topicKind,repairAffectTopics} from './affect-engine.mjs'
 import {inWindow} from './night-plan.mjs'
 const uid=()=>crypto.randomUUID()
@@ -90,14 +89,15 @@ function candidateTopics(a,job,at){
 }
 function liveJob(s,id,lease,c,at){const a=s.affect,j=a.jobs.find(j=>j.id===id);if(!enabled(s,c)||!j||j.status!=='running'||j.lease!==lease||j.expiresAt<=at||j.permission!==version(s)||j.configHash!==signature(c))fail('AFFECT_JOB_STALE');return j}
 function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:chatOpportunity(s,full,at)}={}){
-  const a=s.affect,chat=chatConfig(full.chat)
+  const a=s.affect,chat=opportunityChatConfig(full.chat)
+  const followup=opportunity?.kind==='followup'
   if(!enabled(s,c)||!c.autonomy||a.initiativeBlocked)return 'disabled'
   if(full.share?.enabled===false)return 'private-route-unavailable'
   if(!full.self?.mid||!full.owner?.mid)return 'identity'
   if(!opportunity&&!inWindow(full.night??{},at))return 'outside-window'
   if(a.share.lastInitiativeAt>a.lastOwnerAt&&at-a.share.lastInitiativeAt<DAY)return 'awaiting-owner'
   const hour=new Date(at+8*HOUR).getUTCHours();if(hour>=23||hour<9)return 'quiet'
-  if(at<a.resumeAfter||opportunity?.kind!=='followup'&&a.lastOwnerAt&&at-a.lastOwnerAt<c.affect.ownerIdleMinutes*60000)return 'owner-active'
+  if(at<a.resumeAfter||!followup&&a.lastOwnerAt&&at-a.lastOwnerAt<c.affect.ownerIdleMinutes*60000)return 'owner-active'
   if(p?.opportunity&&(p.chatSignature!==hash(chat)||p.opportunity.ownerAt!==a.lastOwnerAt))return 'chat-policy-changed'
   if(p){
     if(!['generating','ready'].includes(p.status)||p.expiresAt<=at||p.permission!==version(s)||p.policyVersion!==a.policyVersion||p.configHash!==signature(c)||p.ownerAt!==a.lastOwnerAt)return 'plan-stale'
@@ -108,11 +108,15 @@ function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:cha
       const t=a.topics.find(t=>t.id===p.topicId&&t.revision===p.revision);if(!t||!selectable(t,at))return 'topic-stale'
     }
   }else{
-    if(a.lastAttemptAt&&at-a.lastAttemptAt<c.affect.initiativeGapMinutes*60000)return 'cooldown'
-    if(a.daily.attempts>=Math.min(c.affect.initiativeDailyMax,opportunity?chat.dailyMax:c.affect.initiativeDailyMax))return 'daily-max'
+    if(followup){
+      if(followupAttemptsToday(a,at)>=chat.dailyMax)return 'daily-max'
+    }else{
+      if(a.lastAttemptAt&&at-a.lastAttemptAt<c.affect.initiativeGapMinutes*60000)return 'cooldown'
+      if(a.daily.attempts>=Math.min(c.affect.initiativeDailyMax,opportunity?chat.dailyMax:c.affect.initiativeDailyMax))return 'daily-max'
+    }
     if(a.pendingInitiative&&['generating','ready','dispatching','uncertain'].includes(a.pendingInitiative.status))return 'pending'
     if(!opportunity&&(!a.share.armed||a.share.value<c.affect.trigger))return 'below-threshold'
-    if(opportunity?.kind!=='followup'&&!a.topics.some(t=>selectable(t,at)))return 'no-topic'
+    if(!followup&&!a.topics.some(t=>selectable(t,at)))return 'no-topic'
   }
   if(Object.values(s.pending).some(x=>x.channel==='dm'&&String(x.target)===String(full.owner.mid)&&(!dispatch||x.affectPlanId!==p?.id)))return 'pending-send'
   return null
@@ -141,7 +145,6 @@ export function affectSettled(s,p,event,at,c){
   if(p.affectPlanId){const plan=a.pendingInitiative;if(plan?.id!==p.affectPlanId)return
     if(plan.turn){
       plan.status=event?'sent':'failed'
-      if(event)a.share.lastInitiativeAt=Math.max(a.share.lastInitiativeAt,event.at)
       return
     }
     if(event){settleTopics(a,[{topicId:plan.topicId,revision:plan.revision}],p.operationId,at,{initiative:true});plan.status='sent'}else plan.status='failed'
@@ -158,7 +161,7 @@ export function attachAffect(api,cfg){
   const projected=()=>{const s=read();ensureAffect(s,now());advance(s.affect,now(),c,{paused:!enabled(s,cfg)});return s}
   Object.assign(api,{
     affectContext(scene){return affectContext(read().affect,scene,now(),c)},
-    affectStatus(){const a=projected().affect;return {enabled:c.enabled,mood:Math.round(a.mood.value*10)/10,share:Math.round(a.share.value*10)/10,armed:a.share.armed,trigger:c.trigger,openTopics:a.topics.filter(t=>selectable(t,now())).length,publicTopics:publicTopics(a,now()).length,coveragePending:a.topics.filter(t=>t.status==='needs-reconcile').length,topics:a.topics.filter(activeTopic).length,queued:a.jobs.length,backlog:!!a.backlog,archivedUnprocessed:a.archivedUnprocessed??0,initiativeBlocked:a.initiativeBlocked,paused:a.paused,daily:{...a.daily,topicShareAdded:a.daily.shareAdded-a.daily.timeShareAdded},lastReason:a.recentChanges.at(-1)?.code??null,plan:a.pendingInitiative?{id:a.pendingInitiative.id,status:a.pendingInitiative.status}:null}},
+    affectStatus(){const a=projected().affect;return {enabled:c.enabled,mood:Math.round(a.mood.value*10)/10,share:Math.round(a.share.value*10)/10,armed:a.share.armed,trigger:c.trigger,openTopics:a.topics.filter(t=>selectable(t,now())).length,publicTopics:publicTopics(a,now()).length,coveragePending:a.topics.filter(t=>t.status==='needs-reconcile').length,topics:a.topics.filter(activeTopic).length,queued:a.jobs.length,backlog:!!a.backlog,archivedUnprocessed:a.archivedUnprocessed??0,initiativeBlocked:a.initiativeBlocked,paused:a.paused,daily:{...a.daily,followupAttempts:followupAttemptsToday(a,now()),topicShareAdded:a.daily.shareAdded-a.daily.timeShareAdded},lastReason:a.recentChanges.at(-1)?.code??null,plan:a.pendingInitiative?{id:a.pendingInitiative.id,status:a.pendingInitiative.status}:null}},
     affectExplain(){const s=projected(),a=s.affect;const recentVideos=s.events.filter(e=>e.kind==='video-read'&&e.origin==='video').slice(-12).map(e=>({id:e.id,at:e.at,seq:e.seq,subtitle:e.data?.subtitle===true,textCharacters:e.text?.length??0,materialKind:videoMaterial(e)?.kind??null}));return {status:api.affectStatus(),recentVideos,cursor:a.cursor,lastAnalysisAt:a.lastAnalysisAt,changes:a.recentChanges.slice(-20),topics:a.topics.filter(activeTopic).map(t=>({id:t.id,summary:t.summary,reasonToShare:t.reasonToShare,status:t.status,kind:topicKind(t)}))}},
     claimAffectJob(){return tx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
@@ -243,14 +246,14 @@ export function attachAffect(api,cfg){
       if(!turn&&!t)return null
       const subject=turn?{turn:{ownerId:turn.owner.id,replyId:turn.reply.id},sourceEventIds:[turn.owner.id,turn.reply.id]}:{topicId:t.id,revision:t.revision,sourceEventIds:t.sourceEventIds}
       const p={id:uid(),...subject,status:'generating',createdAt:now(),expiresAt:turn?Math.min(at+180000,turn.reply.at+5*60000+1):at+180000,permission:version(s),policyVersion:a.policyVersion,ownerAt:a.lastOwnerAt,configHash:signature(cfg),requestId:'affect:'+uid()}
-      if(opportunity){p.opportunity=opportunity;p.chatSignature=hash(chatConfig(full.chat))}
+      if(opportunity){p.opportunity=opportunity;p.chatSignature=hash(opportunityChatConfig(full.chat))}
       const snapshot=api.compileSnapshot(s,turn?'最近一轮主人私信':[t.summary,t.reasonToShare].filter(Boolean).join(' '),'private-reply')
       if(snapshot.blocked)return null
       if(opportunity)a.chatAttempts=[...(a.chatAttempts??[]),opportunity.key].slice(-100)
       p.memoryRefs=turn?[]:snapshot.segments.filter(x=>['recall','policy'].includes(x.kind)).flatMap(x=>x.refs)
-      a.pendingInitiative=p;a.daily.attempts++;a.lastAttemptAt=now()
+      a.pendingInitiative=p
       if(turn)return {...structuredClone(p),conversation:{owner:turn.owner.text.slice(-1500),reply:turn.reply.text.slice(-1500)},context:''}
-      t.attempts++;return {...structuredClone(p),topic:structuredClone(t),context:snapshot.text}
+      a.daily.attempts++;a.lastAttemptAt=at;t.attempts++;return {...structuredClone(p),topic:structuredClone(t),context:snapshot.text}
     })},
     readyAffectPlan(id,draftId,text,coverage,full){return tx(s=>{
       const a=s.affect,p=a.pendingInitiative;if(!p||p.id!==id)fail('AFFECT_PLAN_STALE')
