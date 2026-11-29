@@ -213,11 +213,15 @@ node tools/bili.mjs life diary diary-import.json
 
 | 类型 | 触发 | 约束 |
 | --- | --- | --- |
-| **补话** | 她刚回过你，30 秒–5 分钟内 | 只接着"这一轮"说；你发新消息即作废 |
+| **补话** | 她刚回过你，30 秒–5 分钟内 | 只接着"这一轮"说；你发新消息即作废；使用独立的 `chat.dailyMax` 日额度 |
 | **久未联系** | 距上次互动 ≥ 配置小时数 | 安静时段（23:00–09:00）不打扰 |
-| **公开动态** | 本轮看过视频 + 概率 | 每日最多 1 条 |
+| **公开动态** | 最近 24 小时有真实读片记录 + 概率 | 每日最多 1 条；同一来源只建一单 |
 
 主动私信**不受作息窗口限制**（作息只决定她今晚要不要看视频），但仍受安静时段与每日额度约束。
+
+后台主动分享只从最近 2 小时内的公开视频素材挑话题；对话内容只用于补话和久未联系，不会隔一段时间被当成新分享。普通私信回复不领取分享话题，也不进入话题覆盖核对。
+
+`share.via` 只决定唤醒浏览产生的分享出口：`share.via=comment` 时公开评论与独立主动私信仍按各自条件工作。补话不依赖分享开关，也不刷新普通主动分享的冷却时间；普通主动分享仍使用原有的冷却与日额度。
 
 ---
 
@@ -228,11 +232,12 @@ node tools/bili.mjs life diary diary-import.json
 <details>
 <summary>查看命令清单</summary>
 
-**看与选**
+**看、听与选**
 
 ```
 feed / discover / round / batch-debrief / config
 watch / watch-video / subtitles / comments / video / debrief
+audio / motion
 search / covers / whois / recon
 ```
 
@@ -248,7 +253,7 @@ like / follow / fav / likes
 **记忆与生活**
 
 ```
-life / expression / behavior / stickers / corpus / diary
+life / expression / behavior / stickers / corpus / diary / memory
 night / quota / thread / check-comment / notify
 ```
 
@@ -259,6 +264,21 @@ deps / selftest / traffic / session / ai-share
 ```
 
 </details>
+
+### 音频、运动与只读记忆检索
+
+```powershell
+node tools/bili.mjs audio --bvid <BV> [--page 1] [--keep] [--top 5] [--jumps 3] [--curve] [--json]
+node tools/bili.mjs motion --bvid <BV> [--page 1] [--keep] [--top 5] [--fps 5] [--json]
+
+node tools/bili.mjs memory search <词…> [--any] [--limit 20] [--context 1] [--json] [--dir 目录]
+node tools/bili.mjs memory stats [--dir 目录] [--json]
+```
+
+- `audio` 用 ffmpeg 分析 EBU R128 响度曲线、静音段与突然变响点；`motion` 用 `signalstats YDIF` 分析运动强度、静止段与淡入淡出。两者只读视频内容，无新增 npm 依赖。
+- 两者优先复用 `~/.dsh/shots/video/<bvid>-<cid>.mp4`；含 cid 的旧时间戳文件只作只读兜底。0 字节文件、不含 cid 的旧文件和其他分 P 的文件不会复用。
+- `memory search` 默认要求多个词在同一行都出现，`--any` 改为任一词命中。`--limit` 为 1–200（默认 20），`--context` 为 0–20（默认 1）。
+- 检索范围只有 `whale-diary.md`、`whale-diary-private.md`、`whale-memory-index.md`，不搜对话记录，也不替代现有 life reader / life search。`--dir` 可指定目录，也可用 `WHALE_MEMORY_DIR`；默认读取 `~/.dsh/whale-life/`。
 
 写操作一律两段式：
 
@@ -328,10 +348,39 @@ A：仓库自带 42 张（`stickers/`，480×480），先复制到 `~/.bili-ai/s
 
 ## 开发与贡献
 
+### 安装与自检
+
 ```powershell
 npm ci
 node tools/bili.mjs selftest
 ```
+
+### 完全离线回归
+
+```powershell
+node --unhandled-rejections=strict scripts/verify-affect-topics.mjs
+node --unhandled-rejections=strict scripts/verify-social-dynamic.mjs
+node --unhandled-rejections=strict scripts/verify-formation-heal.mjs
+node --unhandled-rejections=strict scripts/verify-core-smoke.mjs
+node --unhandled-rejections=strict scripts/verify-p2-prs.mjs
+```
+
+这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。
+
+另有一条既有跨版本回归，除 Node.js 依赖外还需要本机可用的 `ffmpeg`；其中网络交互由夹具模拟：
+
+```powershell
+node --unhandled-rejections=strict scripts/verify-79-81-85.mjs
+```
+
+### 发版完整性校验
+
+```powershell
+node --unhandled-rejections=strict scripts/check-release.mjs
+node --unhandled-rejections=strict scripts/check-release.mjs <新release.zip>
+```
+
+第一条检查当前仓库；第二条检查正式发版流程生成的新 zip，也可传入已解压目录。脚本只校验文件、版本与离线回归是否完整，不生成 zip。
 
 - **提交 PR 前**：说明改了什么、为什么、怎么验的（贴命令与输出）
 - **不要提交**：账号凭据、`whale-life` 数据、抽帧缓存、个人日记
