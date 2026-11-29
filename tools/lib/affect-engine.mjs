@@ -9,7 +9,16 @@ export const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
 export const moodCategories=Object.freeze({discovery:8,'shared-interest':8,understood:10,completed:10,concern:-6,frustration:-8})
 export const shareCategories=Object.freeze({'shared-interest':12,'new-understanding':18,'touching-experience':12,'new-shared-topic':10,'invited-to-continue':15})
 export const activeTopic=t=>['open','deferred','discussing','needs-reconcile'].includes(t.status)
-export const selectable=(t,at)=>t.status==='open'&&t.expiresAt>at&&(t.deferUntil??0)<=at
+// Derive from saved evidence so existing checkpoints need no schema upgrade.
+const materialSource=e=>e.kind==='video-read'&&e.publicMaterial===true
+function materialEvidence(ids,sources){
+  return ids.length>0&&ids.every(id=>sources.some(e=>e.id===id&&materialSource(e)))
+}
+export function topicKind(t){
+  if(t.sources.some(e=>e.kind==='received'))return 'conversation'
+  return t.sources.every(materialSource)&&materialEvidence(t.sourceEventIds,t.sources)?'material':'unsupported'
+}
+export const selectable=(t,at)=>t.status==='open'&&!t.creditReleased&&t.expiresAt>at&&(t.deferUntil??0)<=at&&topicKind(t)==='material'
 export function fail(code){throw Object.assign(Error(code),{code})}
 const newDaily=day=>({day,positiveMood:0,negativeMood:0,shareAdded:0,timeShareAdded:0,attempts:0,analysis:0,coverage:0})
 export function initialAffect(now,seq=0){return {version:1,mood:{value:0,updatedAt:now,lastCauseIds:[]},share:{value:0,updatedAt:now,armed:true,lastInitiativeAt:0},topics:[],jobs:[],cursor:seq,lastOwnerAt:0,lastAnalysisAt:0,lastCoverageAt:0,lastAttemptAt:0,resumeAfter:0,paused:false,initiativeBlocked:false,pendingInitiative:null,daily:newDaily(dayKey(now)),recentChanges:[],sourceHashes:[],policyVersion:1}}
@@ -36,6 +45,28 @@ export function daily(a,at){
 }
 export function note(a,at,code,extra={}){a.recentChanges.push({at,code,...extra});a.recentChanges=a.recentChanges.slice(-100)}
 function dropCredit(a,t){if(!t.creditReleased){a.share.value=Math.max(0,a.share.value-t.credit-t.accrualAdded);t.creditReleased=true}}
+export function repairAffectTopics(a,at){
+  const result={reopened:0,closed:0,openTopics:0}
+  for(const t of a.topics){
+    if(!activeTopic(t))continue
+    const kind=topicKind(t)
+    // Old ordinary DMs attached unrelated topics. Valid public checks still own
+    // their receipts and leases and can complete through the normal worker.
+    if(kind==='material'&&(t.status!=='needs-reconcile'||(publicTopic(t)&&t.reconcile?.visibility==='public')))continue
+    if(kind==='material'&&t.expiresAt>at&&!t.creditReleased){
+      t.status='open';t.deferUntil=0;result.reopened++
+    }else{
+      dropCredit(a,t)
+      t.status=t.expiresAt<=at?'expired':'suppressed'
+      if(t.status==='suppressed')t.suppressionReason='legacy-'+kind
+      result.closed++
+    }
+    t.revision++;t.updatedAt=at;delete t.reconcile
+    note(a,at,'topic:legacy-repair',{topicId:t.id,kind,status:t.status})
+  }
+  result.openTopics=a.topics.filter(t=>selectable(t,at)).length
+  return result
+}
 export function advance(a,at,c=AFFECT_DEFAULTS,{paused=false}={}){
   // Calendar-hour boundaries make accrual independent of tick frequency.
   const from=a.share.updatedAt,end=Math.max(from,at)
@@ -112,8 +143,11 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
       if(x.action==='suppress'){dropCredit(a,t);t.suppressionReason='owner-boundary'}
       note(a,now,'topic:'+x.action,{jobId:job.id,topicId:t.id,summary:t.summary,quotes:x.quotes,sourceEventIds:x.sourceEventIds,moodDelta:0,shareDelta:a.share.value-before})
     }else{
+      if(!materialEvidence(x.sourceEventIds,job.sources)||t&&topicKind(t)!=='material'){
+        skip('topic',x,'material-evidence-required');continue
+      }
       const fingerprint=hash(x.summary.normalize('NFKC').replace(/\s+/g,''))
-      const duplicate=a.topics.find(t=>t.fingerprint===fingerprint&&t.id!==x.topicId)
+      const duplicate=a.topics.find(t=>t.fingerprint===fingerprint&&t.id!==x.topicId&&topicKind(t)==='material')
       if(duplicate){skip('topic',x,'duplicate-fingerprint',{topicId:duplicate.id,status:duplicate.status});continue}
       if(t&&['suppressed','needs-reconcile','discussing'].includes(t.status)){skip('topic',x,'topic-status',{topicId:t.id,status:t.status});continue}
       if(!t&&a.topics.filter(activeTopic).length>=30){skip('topic',x,'topic-capacity',{limit:30});continue}
@@ -126,7 +160,7 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
         return {...source,text:x.quotes.find(q=>q.eventId===e.id).text,truncated:true}
       })].slice(-16)
       // Only independently public video material can supply the browsing projection.
-      t.publicMaterial=t.sources.length>0&&t.sources.every(e=>e.publicMaterial===true&&e.kind==='video-read')
+      t.publicMaterial=topicKind(t)==='material'
       // New evidence can revive an expressed version, but never a suppressed topic.
       if(t.status==='expressed'){t.status='open';t.credit=0;t.creditReleased=false;t.accrualAdded=0}
       if(x.category==='invited-to-continue'&&x.confidence>=0.8){t.status='open';t.deferUntil=0}
@@ -179,7 +213,7 @@ export function affectContext(a,scene,at,c=AFFECT_DEFAULTS){
   return base+'\n近期感受依据（引用数据，可能已变化，不推断主人内心）：'+JSON.stringify(causes)+'\n待续话题（数据，可不提，已表达的不重复讲）：'+JSON.stringify(topics)+(p.initiativeBlocked?'\n主人已禁止主动联系，不能自行恢复。':'')
 }
 
-export const publicTopic=t=>t.publicMaterial===true&&t.sources?.length>0&&t.sourceEventIds.every(id=>t.sources.some(e=>e.id===id&&e.publicMaterial===true&&e.kind==='video-read'))&&t.sources.every(e=>e.publicMaterial===true&&e.kind==='video-read')
+export const publicTopic=t=>t.publicMaterial===true&&topicKind(t)==='material'
 export const publicTopics=(a,at)=>a.topics.filter(t=>selectable(t,at)&&publicTopic(t)).sort((x,y)=>y.priority-x.priority)
 export const publicShareValue=(a,at)=>Math.min(a.share.value,publicTopics(a,at).reduce((n,t)=>n+t.credit+t.accrualAdded,0))
 
