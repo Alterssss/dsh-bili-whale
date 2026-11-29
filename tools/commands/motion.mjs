@@ -34,6 +34,28 @@ function capture(file, args) {
   }
 }
 
+// 原片缓存：固定名 <bvid>-<cid>.mp4 优先；再回退到旧命名 <bvid>-<cid>-<时间戳>.mp4（只读）；
+// 0 字节跳过；不含 cid 的旧文件（<bvid>-<时间戳>.mp4）永不匹配，避免分P/重投串片。
+function resolveCache(shotsDir, bvid, cid) {
+  const usable = (file) => {
+    try { const st = fs.statSync(file); return st.isFile() && st.size > 0 } catch { return false }
+  }
+  const fixed = path.join(shotsDir, `${bvid}-${cid}.mp4`)
+  if (usable(fixed)) return { file: fixed, reused: 'fixed' }
+  let best = null
+  try {
+    for (const name of fs.readdirSync(shotsDir)) {
+      if (!name.startsWith(`${bvid}-${cid}-`) || !name.endsWith('.mp4')) continue
+      const file = path.join(shotsDir, name)
+      let st
+      try { st = fs.statSync(file) } catch { continue }
+      if (!st.isFile() || st.size <= 0) continue
+      if (!best || st.mtimeMs > best.mtimeMs || (st.mtimeMs === best.mtimeMs && name > best.name)) best = { file, name, mtimeMs: st.mtimeMs, reused: 'legacy' }
+    }
+  } catch {}
+  return best
+}
+
 // motion：画面的骨架（2026-11-21 加）
 //   抽帧只看得到"某一格长什么样"，看不到"上一格到这一格动了多少"——运镜、打斗、追赶、走位全在帧间差里。
 //     ① 每秒运动强度（signalstats 的 YDIF，帧间 Y 平均绝对差）  ② 最动的时段  ③ 长时间静止段  ④ 淡入淡出
@@ -76,10 +98,10 @@ const { cid, title, duration } = view.data
 // 运动强度只看帧间差，不需要高清；274p/366p 足够，下载量是原片的几十分之一。
 const shotsDir = dshPath('shots', 'video')
 let source = null
-try {
-  const hit = fs.readdirSync(shotsDir).find((f) => f.startsWith(`${bvid}-${cid}-`) && f.endsWith('.mp4'))
-  if (hit) source = { kind: '本地原片', file: path.join(shotsDir, hit) }
-} catch {}
+{
+  const hit = resolveCache(shotsDir, bvid, cid)
+  if (hit) source = { kind: '本地原片', file: hit.file, reused: hit.reused }
+}
 
 if (!source) {
   const play = await apiGet(

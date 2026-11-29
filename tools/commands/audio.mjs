@@ -34,6 +34,28 @@ function capture(file, args) {
   }
 }
 
+// 原片缓存：固定名 <bvid>-<cid>.mp4 优先；再回退到旧命名 <bvid>-<cid>-<时间戳>.mp4（只读）；
+// 0 字节跳过；不含 cid 的旧文件（<bvid>-<时间戳>.mp4）永不匹配，避免分P/重投串片。
+function resolveCache(shotsDir, bvid, cid) {
+  const usable = (file) => {
+    try { const st = fs.statSync(file); return st.isFile() && st.size > 0 } catch { return false }
+  }
+  const fixed = path.join(shotsDir, `${bvid}-${cid}.mp4`)
+  if (usable(fixed)) return { file: fixed, reused: 'fixed' }
+  let best = null
+  try {
+    for (const name of fs.readdirSync(shotsDir)) {
+      if (!name.startsWith(`${bvid}-${cid}-`) || !name.endsWith('.mp4')) continue
+      const file = path.join(shotsDir, name)
+      let st
+      try { st = fs.statSync(file) } catch { continue }
+      if (!st.isFile() || st.size <= 0) continue
+      if (!best || st.mtimeMs > best.mtimeMs || (st.mtimeMs === best.mtimeMs && name > best.name)) best = { file, name, mtimeMs: st.mtimeMs, reused: 'legacy' }
+    }
+  } catch {}
+  return best
+}
+
 // audio：声音的骨架（2026-11-21 加）
 //   不给"说了什么"（那是 ASR 的事），给"什么时候安静、什么时候炸"：
 //     ① 每秒响度曲线  ② 长时间静音段（停顿/留白）  ③ 突然变响的点（笑点/爆点/音效）
@@ -71,10 +93,10 @@ const { cid, title, duration } = view.data
 // ---- 找音源：先复用 bili-watch 下过的原片，没有再下 dash 音频 ----------------
 const shotsDir = dshPath('shots', 'video')
 let source = null
-try {
-  const hit = fs.readdirSync(shotsDir).find((f) => f.startsWith(`${bvid}-${cid}-`) && f.endsWith('.mp4'))
-  if (hit) source = { kind: '本地原片', file: path.join(shotsDir, hit) }
-} catch {}
+{
+  const hit = resolveCache(shotsDir, bvid, cid)
+  if (hit) source = { kind: '本地原片', file: hit.file, reused: hit.reused }
+}
 
 if (!source) {
   const play = await apiGet(

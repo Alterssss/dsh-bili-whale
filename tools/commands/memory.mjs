@@ -131,15 +131,20 @@ if (!words.length) {
 
 // 安全整数校验：--limit / --context 不接受 NaN、Infinity、小数或越界值
 function positiveInt(name, raw, { min, max, fallback }) {
-  if (raw === undefined || raw === null || raw === true) return fallback
+  if (raw === undefined || raw === null) return fallback
+  // 显式写了选项却没给值（--limit 后面紧跟别的选项或已到结尾）也算非法
+  if (raw === true || String(raw).trim() === '') {
+    console.error(`--${name} 需要一个安全整数（${min}–${max}）`)
+    process.exit(2)
+  }
   const text = String(raw).trim()
   if (!/^\d+$/.test(text)) {
-    console.error(`--${name} 必须是整数，收到「${text}」`)
+    console.error(`--${name} 必须是安全整数，收到「${text}」`)
     process.exit(2)
   }
   const value = Number(text)
   if (!Number.isSafeInteger(value) || value < min || value > max) {
-    console.error(`--${name} 超出范围（${min}–${max}），收到「${text}」`)
+    console.error(`--${name} 超出安全整数范围（${min}–${max}），收到「${text}」`)
     process.exit(2)
   }
   return value
