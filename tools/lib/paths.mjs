@@ -35,3 +35,6 @@ export const configPath = process.env.BILI_WHALE_CONFIG || dshPath('bili-whale.c
 
 /** Credentials are per OS user, independent of DSH_HOME. */
 export const credentialsPath = homePath('.bili-ai', 'credentials.json')
+
+/** 她专属的人设文件（2026-12-02：允许 BILI_WHALE_PERSONA 覆盖，多实例时各用各的人设）。 */
+export const personaPath = process.env.BILI_WHALE_PERSONA || homePath('.bili-ai', 'persona.md')
