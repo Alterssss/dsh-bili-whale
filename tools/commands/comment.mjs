@@ -2,7 +2,7 @@ import { HOME } from '../lib/paths.mjs'
 import {verifyCommentVisibility} from '../lib/comment-visibility.mjs'
 import {commentFromDraft,shareText} from '../lib/expression-delivery.mjs'
 import {lifeConfig} from '../lib/life-config.mjs'
-import { guardSend, threadKey, lifeStore } from '../lib/life-runtime.mjs'
+import { assertPublicCommentEnabled, guardSend, threadKey, lifeStore } from '../lib/life-runtime.mjs'
 import {checkCommentTarget} from '../lib/comment-target.mjs'
 import {exactJson} from '../lib/json-exact.mjs'
 import { decision, notifyOnce } from '../lib/ai-share.mjs'
@@ -77,6 +77,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
   const a = process.argv[i]
   if (a.startsWith('--')) args.set(a.slice(2), process.argv[i + 1]?.startsWith('--') ? true : process.argv[++i] ?? true)
 }
+try{assertPublicCommentEnabled()}catch(e){console.error(e.message);process.exit(2)}
 if(args.has('draft')){
   try{commentFromDraft(lifeStore(),args,config());AUTO=args.has('auto');SHARE=args.has('share')}
   catch(e){console.error(e.message);process.exit(2)}
