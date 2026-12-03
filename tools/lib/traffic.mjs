@@ -40,40 +40,61 @@ export class TrafficError extends Error { constructor(message) { super(message);
 
 // One state and lock per local plugin data directory, shared by CLI children and
 // the Electron host. The lock covers reservation/update only, never network I/O.
-export function createTrafficGuard({ directory, transport = (...a) => globalThis.fetch(...a), settings = riskSettings, now = Date.now, sleep = delay } = {}) {
+export function createTrafficGuard({ directory, transport = (...a) => globalThis.fetch(...a), settings = riskSettings, now = Date.now, sleep = delay, lockWaitMs = 20000 } = {}) {
   const stateFile = path.join(directory, 'traffic-state.json'), lockFile = stateFile + '.lock'
   function read() {
     try { const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (!s || typeof s !== 'object'||Array.isArray(s)||['until','nextAt','lastDispatch'].some(k=>s[k]!==undefined&&!Number.isFinite(s[k]))) throw Error('invalid state'); return s }
     catch (e) { if (e.code === 'ENOENT') return {}; throw new TrafficError('请求保护状态损坏，请检查 traffic-state.json；已停止网络请求') }
   }
-  async function locked(fn) {
-    fs.mkdirSync(directory, { recursive: true })
-    const deadline = Date.now() + 10000
-    let fd
-    while (fd === undefined) {
-      try { fd = fs.openSync(lockFile, 'wx'); fs.writeFileSync(fd, JSON.stringify({ pid: process.pid })) }
-      catch (e) {
-        if (e.code !== 'EEXIST') { if(fd!==undefined){try{fs.closeSync(fd);fs.unlinkSync(lockFile)}catch(cleanup){diagnose('traffic-lock-cleanup',cleanup)}}throw e }
+    async function locked(fn) {
+      fs.mkdirSync(directory, { recursive: true })
+      // 2026-12-03（#93）：锁只包住「读状态 + 写状态」这一段，绝不覆盖网络 I/O ✓
+      //   所以锁龄兜底是安全的：正常持锁是毫秒级，超过 120 秒必为残骸。
+      const deadline = Date.now() + lockWaitMs
+      let fd, attempt = 0
+      while (fd === undefined) {
         try {
-          const age = Date.now() - fs.statSync(lockFile).mtimeMs
-          let pid
-          try { pid = JSON.parse(fs.readFileSync(lockFile, 'utf8')).pid } catch(e) { if(e.code!=='ENOENT')diagnose('traffic-lock-metadata',e) }
-          let dead = false
-          if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0) } catch (x) { dead = x.code === 'ESRCH' } }
-          if (dead || (!pid && age > 10000)) { fs.unlinkSync(lockFile); continue }
-        } catch(e) { if(e.code!=='ENOENT'){diagnose('traffic-lock-inspect',e);throw new TrafficError('请求保护锁无法检查，已停止网络请求')} }
-        if (Date.now() >= deadline) throw new TrafficError('请求保护锁繁忙，本次停止；请稍后再试')
-        await delay(25)
+          fd = fs.openSync(lockFile, 'wx')
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }))
+        } catch (e) {
+          if (e.code !== 'EEXIST') {
+            if (fd !== undefined) { try { fs.closeSync(fd); fs.unlinkSync(lockFile) } catch (cleanup) { diagnose('traffic-lock-cleanup', cleanup) } }
+            throw e
+          }
+          try {
+            const age = Date.now() - fs.statSync(lockFile).mtimeMs
+            let meta = null
+            try { meta = JSON.parse(fs.readFileSync(lockFile, 'utf8')) } catch (metadataError) { if (metadataError.code !== 'ENOENT') diagnose('traffic-lock-metadata', metadataError) }
+            const pid = Number(meta?.pid)
+            // 持有者存活状态：alive / dead / unknown
+            //   Windows 上对已死 pid 做 kill(pid, 0) 抛的是 EPERM（不是 ESRCH）✗
+            //   所以 EPERM 及一切未知错 → 当 unknown，交给锁龄兜底 ✓
+            let holder = 'unknown'
+            if (Number.isInteger(pid) && pid > 0) {
+              try { process.kill(pid, 0); holder = 'alive' } catch (probeError) { holder = probeError.code === 'ESRCH' ? 'dead' : 'unknown' }
+            }
+            const stale = holder === 'dead' || age > 120000 || (!meta && age > 10000)
+            if (stale) {
+              try { fs.unlinkSync(lockFile) } catch (unlinkError) { if (unlinkError.code !== 'ENOENT') diagnose('traffic-lock-cleanup', unlinkError) }
+              continue
+            }
+          } catch (inspectError) {
+            if (inspectError.code !== 'ENOENT') { diagnose('traffic-lock-inspect', inspectError); throw new TrafficError('请求保护锁无法检查，已停止网络请求') }
+          }
+          if (Date.now() >= deadline) throw new TrafficError('请求保护锁繁忙，本次停止；请稍后再试')
+          attempt += 1
+          await delay(Math.min(250, 25 * attempt))
+        }
       }
+      try {
+        const s = read(), result = fn(s)
+        const temp = stateFile + '.' + process.pid + '.tmp'
+        try { fs.writeFileSync(temp, JSON.stringify(s)); fs.renameSync(temp, stateFile) }
+        finally { fs.rmSync(temp, { force: true }) }
+        return result
+      } finally { fs.closeSync(fd); fs.unlinkSync(lockFile) }
     }
-    try {
-      const s = read(), result = fn(s)
-      const temp = stateFile + '.' + process.pid + '.tmp'
-      try { fs.writeFileSync(temp, JSON.stringify(s)); fs.renameSync(temp, stateFile) }
-      finally { fs.rmSync(temp, { force: true }) }
-      return result
-    } finally { fs.closeSync(fd); fs.unlinkSync(lockFile) }
-  }
+
   function blocked(s, account) {
     if (s.manual?.[account]) throw new TrafficError('账号需要人工处理登录或验证码；处理后运行 traffic resume --go')
     if (Number(s.until ?? 0) > now()) throw new TrafficError(`请求已暂停，${new Date(s.until).toISOString()} 后再试（${s.reason ?? '平台限制'}）`)
@@ -154,9 +175,10 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
         const wait = await locked(s => {
           blocked(s, account)
           if (s.active && Number(s.active.until)>now()) {
-            let dead=false
-            try { process.kill(s.active.pid,0) } catch(e) {dead=e.code==='ESRCH'}
-            if(!dead) return 100
+            // 2026-12-03（#93）：Windows 对死 pid 抛 EPERM；未知错当"可能活着"，槽位自带 until 上限，最多多等一轮。
+            let dead=false, unknown=false
+            try { process.kill(s.active.pid,0) } catch(e) { if(e.code==='ESRCH')dead=true; else unknown=true }
+            if(!dead && !(unknown && Number(s.active.until) <= now())) return 100
           }
           const remaining = Math.max(0, Number(s.lastDispatch ?? 0)+cfg.minGapMs-now())
           if (!remaining) { s.lastDispatch=now();s.active={token:requestToken,pid:process.pid,until:now()+35000} }

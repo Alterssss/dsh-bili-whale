@@ -22,6 +22,19 @@ export function makeHeaders(cred) {
   }
 }
 
+// 2026-12-03（#94）：at 条目的 root_id 恒为 0，但 native_uri 里带着楼根：
+//   bilibili://video/<oid>?page=0&comment_root_id=<楼根>&comment_secondary_id=<那条回复>
+//   楼中楼里 @ 的时候 comment_root_id 和 source_id 不是同一个数 —— 不能拿 source_id 兜底。
+export function rootFromNativeUri(uri, kind = 'at') {
+  if (!uri || typeof uri !== 'string') return ''
+  if (kind !== 'at') return ''
+  try {
+    const query = uri.split('?')[1] ?? ''
+    const params = new URLSearchParams(query)
+    return String(params.get('comment_root_id') ?? '').trim()
+  } catch { return '' }
+}
+
 // 拉收件箱：kind = 'reply' | 'at'
 export async function pullFeed(kind, { headers, pages = 1 }) {
   const out = []
