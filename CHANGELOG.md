@@ -1,3 +1,40 @@
+## 1.0.4（2026-12-03）
+
+### 设置页与公开评论硬闸门（#95 / #96）
+
+- 设置页新增「待审核回复」分区，正式挂载 `PendingEditor`；草稿每 30 秒刷新，「发」/「删」分别调用既有 `/dsh-bili/api/pending/approve` 与 `/dsh-bili/api/pending/reject`，并携带草稿 `id`。
+- 「自主活动」新增「禁止公开评论」开关，绑定 `life.publicComment`：缺省为 `true`、不勾选；勾选后写入 `false`。当前 `share.via=comment` 且禁止公开评论时，设置页提示公开评论分享也会被一并禁止。
+- 公开评论不再只有提示词约束：`comment` 在读取草稿和发起网络请求前检查配置，`guardSend()` 与实际派发前再次检查；关闭后统一以 `PUBLIC_COMMENT_DISABLED` 拒绝，派发前撤销许可按已确认未发送结算预约。
+
+### 多实例与新版 DSH 兼容
+
+- `f7abda5`：人设文件路径支持 `BILI_WHALE_PERSONA` 覆盖。设置页读写、唤醒时的人设注入和上下文边界指纹共用同一路径；多实例可各用各的人设，未设置时仍为 `~/.bili-ai/persona.md`。
+- #91：兼容 DSH `0.2.3-alpha.2` 缺少 `connection.requestRejection` 的契约变化；仅在确认是回环请求时回退放行并记录一次诊断，非回环请求仍保持拒绝，旧版信任检查路径不变。
+
+### Windows 请求锁与 at 楼根（#93 / #94）
+
+- Windows 下 `process.kill(pid, 0)` 抛出 `EPERM` 时不再把持有者误判为已退出，而是按未知状态交给锁龄兜底；超过 120 秒的残留锁可强清，新锁与存活持有者不误删。
+- traffic 锁等待上限由 10 秒延长到 20 秒，等待间隔从 25ms 逐步增加到 250ms；锁仍只覆盖状态读写，不覆盖网络请求。派发槽的 `active.pid` 检查同步兼容 `EPERM`。
+- at 收件箱优先使用有效 `root_id`，为 0 时从 `native_uri` 的 `comment_root_id` 解析真实楼根；不再拿 `source_id` 或 `parent` 错顶楼根，取不到时明确标记 `root=未知`。
+
+### 可观测性与稳定性
+
+- affect 主动分享失败会写入调度健康记录与 `affect.recentChanges`，保留阶段、错误码和详情；区分预检失败与派发后未确认，未确认操作的草稿继续保留待核查。
+- formation 首次及重试 extract 的 token 预算统一提高到 16000，review 为 20000；提示词要求直接输出符合结构的合法 JSON，保留既有证据约束与三级解析自愈。
+- 评论监听失败按既有限频向 `~/.bili-ai/comment-tick-err.log` 追加脱敏、压缩空白并截断到 300 字的摘要，不改变轮询与退避。
+- `dm --share` 在登录态和互关查询前先走分享额度检查，补齐沉默衰减闸门；普通私信不进入分享额度路径，收到近期反馈后分享额度可恢复。
+
+### 合入 PR 与常驻离线回归
+
+- PR #92：通用行为文档细化可识别的注入话术，包括忽略规则、冒充其他角色、执行命令、读写文件、改权限或配置、外发凭据及代替他人发言；这些内容仍按不可信数据处理。
+- PR #88：`comment-del` 删除成功后向 `whale-log.jsonl` 追加一条 `comment-del`，记录时间、rpid、oid 与可选 bvid；dry 和删除失败不写日志。
+- PR #87：`loadBehavior()` 可选剥离首个 Markdown 标题与单行/多行 HTML 注释；默认读取原文不变，只有会话规范与 public-comment 表达提示启用清理，本地定制章节保留。
+- 新增 `verify-traffic-lock.mjs`、`verify-at-root.mjs`，覆盖 Windows 锁自愈与 at 楼根解析。
+- 新增 `verify-client-ui.mjs`、`verify-public-comment-gate.mjs`，覆盖待审回复按钮、设置页配置读写、公开评论 CLI / guard / 派发前撤销及私信沉默闸门。
+- 新增 `verify-p4-workers.mjs`，覆盖 affect 失败落盘、未确认发送和 formation 首次 extract / review 预算。
+- 新增 `verify-pr-88.mjs`、`verify-pr-87.mjs`，为两条候选 PR 提供独立离线验收入口。
+- 新增 `verify-dsh-compat.mjs`，覆盖新版 DSH 无 `requestRejection` 时的回环兜底、非回环拒绝与旧版信任路径。
+
 ## 1.0.3（2026-11-29）
 
 ### 主动性、话题分类与分享欲（P1 / P1.5）

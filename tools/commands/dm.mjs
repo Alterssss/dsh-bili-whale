@@ -193,6 +193,12 @@ if (!MSG && !PIC) { console.error('用法: node dm.mjs --msg "…" [--pic 图片
 if (!OWNER) { console.error('✗ 配置里 owner.mid 为空 —— 私信只发给主人，没配就不发'); process.exit(2) }
 if (MSG.length > 300) { console.error(`✗ 私信太长（${MSG.length} > 300 字），退化成刷屏了 ✗`); process.exit(2) }
 
+if (!GO && !DRY) { console.error('✗ 必须给 --dry 或 --go'); process.exit(2) }
+if (SHARE && !gate({ type: 'dm', target: SHARE_TARGET, share: true })) {
+  console.error('✗ 分享额度不允许（见上面的 [限额闸] 输出）')
+  process.exit(4)
+}
+
 const meInfo = await me()
 if (String(meInfo.mid) === ONLY_TO) {
   // 2026-10-23 修（issue #22）：只报「不能给自己发私信」没有出路 ✗
@@ -222,13 +228,12 @@ console.log(`[dm] ${meInfo.uname} → ${OWNER_NAME}（mid ${ONLY_TO}）`)
 console.log(`  正文 ${MSG.length} 字：${MSG.slice(0, 80)}${MSG.length > 80 ? '…' : ''}`)
 console.log(`  互关 ✓  ·  今天第 ${used + 1} 条（条数不限 ✓ 锁定给 ${OWNER_NAME} ✓）`)
 
-if (!GO && !DRY) { console.error('✗ 必须给 --dry 或 --go'); process.exit(2) }
-
-// ④ 分享型先过闸（日上限 / 同一视频 7 天一次 / 评分卡 …由 quota 统一管 ✓）
-if (AFFECT_PLAN) {lifeStore().validateAffectPlanRequest(AFFECT_PLAN,String(opt.draft),MSG,cfg)}
-if (SHARE || AFFECT_PLAN) {
-  const ok = gate({ type: 'dm', target: SHARE_TARGET, auto: true, share: true })
-  if (!ok) { console.error('✗ 分享额度不允许（见上面的 [限额闸] 输出）'); process.exit(4) }
+if (AFFECT_PLAN) {
+  lifeStore().validateAffectPlanRequest(AFFECT_PLAN,String(opt.draft),MSG,cfg)
+  if (!gate({ type: 'dm', target: SHARE_TARGET, share: true })) {
+    console.error('✗ 分享额度不允许（见上面的 [限额闸] 输出）')
+    process.exit(4)
+  }
 }
 let imageHash
 if (PIC) {
