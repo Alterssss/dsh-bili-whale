@@ -110,7 +110,7 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 
 ## 设置菜单
 
-设置页分 6 组：
+主要配置字段分 6 组：
 
 | 分组 | 内容 |
 | --- | --- |
@@ -122,6 +122,9 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 | **工具链** | 工作目录、工具路径 |
 
 其余开关（监听、分享额度、自主活动、聊天与动态）在各自的子面板里；保存后 `调度器` 会在下一次 tick 使用新值，多数不需要重启。
+
+- **自主活动 → 禁止公开评论**：默认不勾选（`life.publicComment=true`）；勾选后写入 `false`，评论 CLI、发送守卫和实际派发都会以 `PUBLIC_COMMENT_DISABLED` 拒绝。若分享方式是公开评论，页面会提示公开评论分享也被一并禁止。
+- **待审核回复**：查看她准备回复别人的草稿，每 30 秒刷新；点「发」批准发送，点「删」拒绝并移除草稿，均走既有待审接口。
 
 ---
 
@@ -297,13 +300,14 @@ node tools/bili.mjs check-comment <rpid>               # 回读复核
 | --- | --- |
 | `~/.dsh/bili-whale.config.json` | 配置（可用 `BILI_WHALE_CONFIG` 覆盖） |
 | `~/.bili-ai/credentials.json` | 登录凭据（**不要外传**） |
+| `~/.bili-ai/persona.md` | 她专属的人设（可用 `BILI_WHALE_PERSONA` 覆盖） |
 | `~/.dsh/whale-life/<账号+主人指纹>/` | 记忆库、事件流、两本日记 |
 | `~/.dsh/whale-listen.json` | 监听游标 |
 | `~/.dsh/whale-scheduler.json` | 调度器健康（`lastTickAt` 是它真在跑的判据） |
 | `~/.dsh/shots/` | 抽帧、封面、字幕缓存 |
 | `~/.bili-ai/stickers/` | 表情包目录（`index.json` + `small/`，见 [stickers/README.md](stickers/README.md)） |
 
-`DSH_HOME` 可用来自定义根目录；工具链与插件读同一个根。
+`DSH_HOME` 可用来自定义根目录；工具链与插件读同一个根。多实例可用 `BILI_WHALE_PERSONA` 分别指定人设文件路径；设置页读写、唤醒注入与上下文边界指纹都使用这一路径，不设置时沿用表中的默认文件。
 
 ---
 
@@ -365,6 +369,14 @@ node --unhandled-rejections=strict scripts/verify-formation-heal.mjs
 node --unhandled-rejections=strict scripts/verify-core-smoke.mjs
 node --unhandled-rejections=strict scripts/verify-diary-quota.mjs
 node --unhandled-rejections=strict scripts/verify-p2-prs.mjs
+node --unhandled-rejections=strict scripts/verify-traffic-lock.mjs
+node --unhandled-rejections=strict scripts/verify-at-root.mjs
+node --unhandled-rejections=strict scripts/verify-public-comment-gate.mjs
+node --unhandled-rejections=strict scripts/verify-p4-workers.mjs
+node --unhandled-rejections=strict scripts/verify-client-ui.mjs
+node --unhandled-rejections=strict scripts/verify-pr-88.mjs
+node --unhandled-rejections=strict scripts/verify-pr-87.mjs
+node --unhandled-rejections=strict scripts/verify-dsh-compat.mjs
 ```
 
 这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。
