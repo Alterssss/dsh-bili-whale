@@ -34,8 +34,15 @@ let text
 if (argv[0]==='--public-diary') {
   if(argv.length!==2)process.exit(2)
   const {lifeStore}=await import('../lib/life-runtime.mjs')
-  text=await lifeStore().claimDiaryPush(argv[1])
-  if(!text)process.exit(20)
+  const store=lifeStore()
+  text=await store.claimDiaryPush(argv[1])
+  if(!text){
+    // P5.6-B：claim 空不是“没配推送”，把现场留给父进程（diary-worker 会写进 lastPush.detail）
+    let snap=null
+    try{snap=store.status?.().lastPush??null}catch{}
+    console.error('diary push claim failed: '+JSON.stringify({eventId:argv[1],lastPushEventId:snap?.eventId??null,status:snap?.status??null,code:snap?.code??null}))
+    process.exit(20)
+  }
 } else if (TEST) {
   text = `这是一条测试消息 ✓\n如果你看到它，说明「消息推送」配好了。\n（${new Date().toLocaleString('zh-CN', { hour12: false })}）`
 } else {

@@ -1,0 +1,28 @@
+{
+  "_comment": "正式推荐值（v1.0.5 基线）。只作对比参考：scripts/diff-config.mjs 只读比较，不会写入线上配置。键路径与 bili-whale.config.json 一致。",
+  "life": {
+    "learningDailyJobs": 24,
+    "learningIntervalSec": 300,
+    "affect": {
+      "trigger": 70
+    }
+  },
+  "diary": {
+    "enabled": true,
+    "push": true
+  },
+  "quota": {
+    "shareDaily": 3
+  },
+  "share": {
+    "minScore": 13,
+    "via": "dm",
+    "silentAfterDays": 3
+  },
+  "night": {
+    "skipChance": 0.3
+  },
+  "chat": {
+    "chance": 0.6
+  }
+}
