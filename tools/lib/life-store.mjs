@@ -7,7 +7,7 @@ import {checkOperation} from './operation-context.mjs'
 import {attachDynamicMemory,applyDecisionUsage,validateDynamicState} from './dynamic-memory.mjs'
 import {dynamicActive} from './dynamic-memory-config.mjs'
 import {recallEligibility,rankMemories} from './memory-lifecycle.mjs'
-import {attachCognition,observeEvent,cognitiveState,changeRevision,cognitionIndexes} from './cognition.mjs'
+import {formationFreshness,attachCognition,observeEvent,cognitiveState,changeRevision,cognitionIndexes} from './cognition.mjs'
 import {LEGACY_NAMES,legacyRecall,legacySource} from './legacy-memory.mjs'
 import {atomicWriteJson as atomic,createLifePersistence} from './life-persistence.mjs'
 import {archiveDigest,archiveLifeState} from './life-archive.mjs'
@@ -42,14 +42,15 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
   function archive(s,force=false) {
     archiveLifeState(s,{dir,now,cfg},force)
   }
-  async function tx(fn,afterCommit=null,{projectionOptional=false}={}) {
+  async function tx(fn,afterCommit=null,{projectionOptional=false,retryWrite=null}={}) {
     if(!String(account).trim()||!String(owner).trim())throw Error('长期状态写入需要明确账号和主人')
+    const persist=(file,value)=>retryWrite?retryWrite(()=>{checkOperation();atomic(file,value)}):atomic(file,value)
     checkOperation()
-    fs.mkdirSync(dir,{recursive:true})
+    if(retryWrite)await retryWrite(()=>fs.mkdirSync(dir,{recursive:true}));else fs.mkdirSync(dir,{recursive:true})
     let release
     for(let i=0;i<80;i++){
       checkOperation()
-      try{release=await acquireProcessLock(file);break}catch(e){if(i===79)throw e;await new Promise(r=>setTimeout(r,50))}
+      try{release=retryWrite?await retryWrite(()=>acquireProcessLock(file)):await acquireProcessLock(file);break}catch(e){if(i===79||e.code==='AFFECT_CLAIM_RETRY_EXHAUSTED')throw e;await new Promise(r=>setTimeout(r,50))}
     }
     try{
       checkOperation()
@@ -73,12 +74,12 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
         // No new commit, but repair a missing/behind compatibility projection.
         let projectionRevision
         try{projectionRevision=JSON.parse(fs.readFileSync(file,'utf8')).revision}catch(e){if(e.code!=='ENOENT')throw e}
-        if(projectionRevision!==s.revision){try{atomic(file,s)}catch(e){if(!projectionOptional)throw e}}
+        if(projectionRevision!==s.revision){try{await persist(file,s)}catch(e){if(!projectionOptional)throw e}}
         return afterCommit?afterCommit(value):value
       }
       s.revision++;s.settings.checkpointSchema=1
-      atomic(checkpointFile,{schema:1,account,owner,digest:digest(s),state:s})
-      try{atomic(file,s)}catch(e){if(!projectionOptional)throw e}
+      await persist(checkpointFile,{schema:1,account,owner,digest:digest(s),state:s})
+      try{await persist(file,s)}catch(e){if(!projectionOptional)throw e}
       return afterCommit?afterCommit(value):value
     }
     finally{await release()}
@@ -178,7 +179,7 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
     }else if(cfg.requireDraft&&request.auto&&!attachmentAuthorization?.draftId)return {allow:false,reason:'自主发言需要 expression 草稿凭据；先 expression prepare <JSON文件> → finalize <ID>，再 comment/dm --draft <ID> --dry → --go'}
     return {allow:true,hash}
   }
-  const api={dir,file,read,tx,now,policy:cfg,identity:{owner:{mid:String(owner),name:String(ownerName)}},
+  const api={dir,file,read,tx,now,formationFreshness:s=>formationFreshness(s,cfg,now()),policy:cfg,identity:{owner:{mid:String(owner),name:String(ownerName)}},
     sources(ids){return sources(read(),ids)},
     checkpointStatus(){const s=checkpoint();return {schema:1,revision:s.revision,digest:digest(s),archives:s.archives.length}},
     replayCheck(){const s=checkpoint();for(const a of s.archives){if(archiveDigest(fs.readFileSync(path.join(dir,'archive',path.basename(a.name)),'utf8'))!==a.digest)throw Error('归档校验失败')}return {ok:true,revision:s.revision,memories:s.memories.length,pending:Object.keys(s.pending).length,networkEffects:0}},
@@ -318,13 +319,14 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
       const hit=active.filter(m=>{const value=String(m.scope.value).toLowerCase();const field=m.scope.field;return field==='keyword'?String(candidate.title??'').toLowerCase().includes(value):String(candidate[field]??'').toLowerCase()===value})
       return {excluded:hit.some(m=>m.effect==='exclude'),boost:Math.min(4,hit.filter(m=>m.effect==='prefer').length*2),ids:hit.map(m=>m.id)}
     },
-    compileSnapshot(s,query='',scene='private',options={}){const snapshot=compileContext(s,{query,scene,limit:cfg.memoryChars,recent:cfg.recentEvents,at:now(),dynamicMemory:cfg.dynamicMemory,...options});if(!snapshot.blocked && cfg.enabled && !cfg.paused && !s.settings.paused && cfg.affect.enabled){
+    compileSnapshot(s,query='',scene='private',options={}){
+      let mood=''
+      if(cfg.enabled&&!cfg.paused&&!s.settings.paused&&cfg.affect.enabled){
         const full=typeof fullConfig==='function'?fullConfig():fullConfig
-        const quiet=full?.owner?.mid?shareSilence(full,now()):{}
-        const mood=affectContext(s.affect,scene,now(),cfg.affect,quiet)
-        if(mood){snapshot.text+='\n'+mood;snapshot.includesAffect=true}
+        mood=affectContext(s.affect,scene,now(),cfg.affect,full?.owner?.mid?shareSilence(full,now()):{})
       }
-      return snapshot},
+      return compileContext(s,{query,scene,limit:cfg.memoryChars,recent:cfg.recentEvents,at:now(),dynamicMemory:cfg.dynamicMemory,...options,mood})
+    },
     contextSnapshot(query='',scene='private',options={}){return api.compileSnapshot(read(),query,scene,options)},
     context(query='',scene='private'){
       const result=api.contextSnapshot(query,scene)
