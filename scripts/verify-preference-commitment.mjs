@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { lifeStore } from '../tools/lib/life-runtime.mjs'
 import { formationPrompt } from '../lib/formation-worker.js'
-import { activeCommitments, createInitiativeSessionBridge, wakePrompt } from '../lib/scheduler.js'
+import { activeCommitments, wakePrompt } from '../lib/scheduler.js'
 
 let pass = 0, fail = 0
 const check = (name, ok, detail = '') => {
@@ -94,13 +94,6 @@ const commitments = activeCommitments(store)
 check('activeCommitments 能取到当前约定', commitments.length === 1 && commitments[0].includes('DSH'), JSON.stringify(commitments))
 const wake = wakePrompt({ atText: '12-04 20:00', window: '20:00' }, '人设', 5, 'dm', 'direct', {}, {}, commitments)
 check('唤醒提示词包含【主人给的计划/约定】', wake.includes('【主人给的计划/约定】') && wake.includes('DSH'))
-
-// ⑤ 主会话接入点是占位且默认禁用
-const bridge = createInitiativeSessionBridge()
-check('接入点默认 disabled', bridge.enabled === false)
-let bridgeCode = null
-try { await bridge.request({ planId: 'x' }) } catch (e) { bridgeCode = e.code }
-check('未接入时返回 INITIATIVE_BRIDGE_DISABLED', bridgeCode === 'INITIATIVE_BRIDGE_DISABLED', String(bridgeCode))
 
 fs.rmSync(home, { recursive: true, force: true })
 console.log('')

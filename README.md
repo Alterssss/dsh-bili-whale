@@ -125,6 +125,7 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 
 - **自主活动 → 禁止公开评论**：默认不勾选（`life.publicComment=true`）；勾选后写入 `false`，评论 CLI、发送守卫和实际派发都会以 `PUBLIC_COMMENT_DISABLED` 拒绝。若分享方式是公开评论，页面会提示公开评论分享也被一并禁止。
 - **待审核回复**：查看她准备回复别人的草稿，每 30 秒刷新；点「发」批准发送，点「删」拒绝并移除草稿，均走既有待审接口。
+- **公开互动披露**：建议开启公开评论或动态功能的使用者，在 B 站账号简介显著位置注明「由 AI 辅助运营」，并留存人类维护者联系方式。
 
 ---
 
@@ -377,6 +378,7 @@ node --unhandled-rejections=strict scripts/verify-client-ui.mjs
 node --unhandled-rejections=strict scripts/verify-pr-88.mjs
 node --unhandled-rejections=strict scripts/verify-pr-87.mjs
 node --unhandled-rejections=strict scripts/verify-dsh-compat.mjs
+node --unhandled-rejections=strict scripts/verify-rfc-baseline.mjs
 ```
 
 这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。
