@@ -92,6 +92,7 @@ const now = 1_800_000_000_000
   check('主动分享/动态/日记不再吃唤醒冷却', !schedulerSrc.includes('dmBusy||!!sheIsBusy()') && schedulerSrc.includes('function ownerBusyNow()'))
   const indexSrc = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
   check('设置页有 fresh-now 路由', indexSrc.includes('/dsh-bili/api/learning/fresh-now') && indexSrc.includes('triggerFreshNow'))
+  check('额度用尽时 fresh-now 有明确提示', indexSrc.includes('今日归纳额度已用尽') && indexSrc.includes('daily-limit'))
   check('状态接口统一 freshness 字段', indexSrc.includes('function learningView') && indexSrc.includes('newestUnprocessedAgeMs') && indexSrc.includes('learning: learningView('))
 }
 
