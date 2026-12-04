@@ -1,3 +1,4 @@
+import { atomicWriteJson } from '../lib/life-persistence.mjs'
 import { HOME } from '../lib/paths.mjs'
 import {verifyCommentVisibility} from '../lib/comment-visibility.mjs'
 import {commentFromDraft,shareText} from '../lib/expression-delivery.mjs'
@@ -23,6 +24,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from '../lib/capture.mjs'
+import { execFileSync as recordQuotaSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
 import { validateShare } from '../lib/share-policy.mjs'
@@ -43,7 +45,7 @@ let ONCE = process.argv.includes('--once-per-person')
 const ONCE_DAYS = 30
 const REPLIED = path.join(HOME, '.bili-ai', 'replied.json')
 const loadReplied = () => { try { return JSON.parse(fs.readFileSync(REPLIED, 'utf8')) } catch { return { byUid: {} } } }
-const saveReplied = (o) => { try { fs.mkdirSync(path.dirname(REPLIED), { recursive: true }); fs.writeFileSync(REPLIED, JSON.stringify(o, null, 2) + '\n') } catch {} }
+const saveReplied = o => atomicWriteJson(REPLIED, o)
 // 查出"被回复的那个人"是谁（reply/reply 里 rpid === parent 的那条的作者）
 async function parentAuthor(aid, rootRpid, parentRpid, replyType) {
   for (let pn = 1; pn <= 4; pn += 1) {
@@ -374,7 +376,8 @@ console.log(`  code=${out.code} message=${out.message ?? ''}`)
 if (out.code === 0) {
   const rpid = out.data?.rpid_str ?? out.data?.rpid
   if(!rpid)throw Error('API 返回成功但缺少评论 ID；保留未确认发送，先回读核查')
-  await lifeGuard.store.settle(lifeGuard.token,{status:'sent',receipt:String(rpid)})
+  try { await lifeGuard.store.settle(lifeGuard.token,{status:'sent',receipt:String(rpid)}) }
+  catch { console.error('[comment] 平台已接受评论，发送回执写盘失败；请核查，勿重发') }
   console.log(`  ✓ 平台已接受，评论 rpid=${rpid}`)
   // once-per-person：记一笔"回过谁"，下次判重用
   // 2026-10-22：主人不进 replied.json —— 否则回他一条就把他锁 30 天 ✗
@@ -398,12 +401,12 @@ if (out.code === 0) {
         saveReplied(led)
         console.log(`  [once] 已记账：${who.name || who.mid}（30 天内不再回他）`)
       }
-    } catch (e) { console.log(`  [once] 记账失败（不影响已发出的评论）：${String(e.message).slice(0, 80)}`) }
+    } catch (e) { console.error('[once] 评论已发送，回复去重记账失败；请核查，勿重发') }
   }
   // 记账（发出去才算数）
-  const rec = quota(['record', '--type', 'comment', '--target', bvid ? `BV:${bvid}` : `oid:${oid}`,
-    '--note', message.replace(/\s+/g, ' ').slice(0, 40), ...(SHARE ? ['--share'] : AUTO ? ['--auto'] : [])])
-  console.log(`  [限额闸] ${rec.out}`)
+  try { recordQuotaSync(NODE_EXE,[path.join(path.dirname(fileURLToPath(import.meta.url)), 'quota.mjs'),'record', '--type', 'comment', '--target', bvid ? `BV:${bvid}` : `oid:${oid}`,
+    '--note', message.replace(/\s+/g, ' ').slice(0, 40), ...(SHARE ? ['--share'] : AUTO ? ['--auto'] : [])], {stdio:'inherit',windowsHide:true,timeout:30000})
+  } catch { console.error('[comment] 评论已发送，额度记账失败；请核查，勿重发') }
   const visibility=await verifyCommentVisibility({oid:String(oid),type,root:root||'',rpid:String(rpid),referer,headers:{'user-agent':UA,referer,cookie:cookieHeader},seconds:lifeConfig(config().life).commentVerifySeconds})
   console.log('[回读] '+visibility.message)
   try{await lifeGuard.store.recordVisibility(String(rpid),visibility)}catch(e){console.log('[回读记录] '+e.message+'；发送成功状态保留，不要重发')}

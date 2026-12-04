@@ -1,3 +1,4 @@
+import { atomicWriteJson, readTextWithRetry } from '../lib/life-persistence.mjs'
 import { HOME } from '../lib/paths.mjs'
 import {dmFromDraft} from '../lib/expression-delivery.mjs'
 import {lifeConfig} from '../lib/life-config.mjs'
@@ -22,7 +23,10 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { config } from '../lib/config.mjs'
 import { validateShare } from '../lib/share-policy.mjs'
-import { gate, record } from '../lib/quota-gate.mjs'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { NODE_EXE } from '../lib/nodebin.mjs'
+import { gate } from '../lib/quota-gate.mjs'
 import {exactJson} from '../lib/json-exact.mjs'
 
 // 稳定的设备 ID：只生成一次，之后永远复用 ✓
@@ -105,8 +109,8 @@ const H = {
   cookie: `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}`,
 }
 const jget = async (u) => (await fetch(u, { headers: H })).json()
-const loadQ = () => { try { return JSON.parse(fs.readFileSync(QUOTA, 'utf8')) } catch { return {} } }
-const saveQ = (o) => { fs.mkdirSync(path.dirname(QUOTA), { recursive: true }); fs.writeFileSync(QUOTA, JSON.stringify(o, null, 2) + '\n') }
+const loadQ = () => { try { return JSON.parse(readTextWithRetry(QUOTA)) } catch (e) { if(e.code==='ENOENT') return {}; throw Error('私信额度账本无法读取') } }
+const saveQ = o => atomicWriteJson(QUOTA, o)
 const today = () => new Date().toLocaleDateString('sv-SE')
 
 // ── 写死的三条 ───────────────────────────────────────────────────────
@@ -191,7 +195,8 @@ if (!MSG && !PIC) { console.error('用法: node dm.mjs --msg "…" [--pic 图片
 
 // ── 闸门（写死，不接受参数覆盖）──────────────────────────────────────
 if (!OWNER) { console.error('✗ 配置里 owner.mid 为空 —— 私信只发给主人，没配就不发'); process.exit(2) }
-if (MSG.length > 300) { console.error(`✗ 私信太长（${MSG.length} > 300 字），退化成刷屏了 ✗`); process.exit(2) }
+const messagePoints = Array.from(MSG)
+if (messagePoints.length > 300) { console.error(`✗ 私信太长（${messagePoints.length} > 300 字），退化成刷屏了 ✗`); process.exit(2) }
 
 if (!GO && !DRY) { console.error('✗ 必须给 --dry 或 --go'); process.exit(2) }
 if (SHARE && !gate({ type: 'dm', target: SHARE_TARGET, share: true })) {
@@ -225,7 +230,7 @@ if (ONE_TARGET_PER_DAY && q.date === today() && q.mid && String(q.mid) !== ONLY_
 }
 
 console.log(`[dm] ${meInfo.uname} → ${OWNER_NAME}（mid ${ONLY_TO}）`)
-console.log(`  正文 ${MSG.length} 字：${MSG.slice(0, 80)}${MSG.length > 80 ? '…' : ''}`)
+console.log(`  正文 ${messagePoints.length} 字：${messagePoints.slice(0, 80).join('')}${messagePoints.length > 80 ? '…' : ''}`)
 console.log(`  互关 ✓  ·  今天第 ${used + 1} 条（条数不限 ✓ 锁定给 ${OWNER_NAME} ✓）`)
 
 if (AFFECT_PLAN) {
@@ -270,10 +275,14 @@ async function deliver(guard, text, pic) {
   if (result.http >= 200 && result.http < 300 && result.code === 0) {
     const receipt = result.data?.msg_key ?? result.data?.msg_seqno
     if (receipt == null || !String(receipt)) throw Error('平台接受但未返回消息回执，保留未知发送占位')
-    await guard.store.settle(guard.token,{status:'sent',receipt:String(receipt)})
-    const quota = loadQ()
-    saveQ({date:today(),count:(quota.date===today()?Number(quota.count??0):0)+1,mid:ONLY_TO,at:new Date().toISOString()})
-    return String(receipt)
+    let settled = true
+    try { await guard.store.settle(guard.token,{status:'sent',receipt:String(receipt)}) }
+    catch { settled = false; console.error('[dm] 平台已接受私信，发送回执写盘失败；请核查，勿重发') }
+    try {
+      const quota = loadQ()
+      saveQ({date:today(),count:(quota.date===today()?Number(quota.count??0):0)+1,mid:ONLY_TO,at:new Date().toISOString()})
+    } catch { console.error('[dm] 平台已接受私信，dm-quota 记账失败；请核查，勿重发') }
+    return {receipt:String(receipt), settled}
   }
   if (Number.isFinite(result.code) && result.code !== 0) await guard.store.settle(guard.token,{status:'rejected'})
   throw Error('发送失败：HTTP '+result.http+' '+explainCode(result.code))
@@ -287,9 +296,17 @@ try {
     if (picData._sha256 !== imageHash) throw Error('预检后图片文件发生变化，请重新预检')
   }
   if (MSG) {
-    textReceipt = await deliver(activeGuard,MSG,null)
+    const sent = await deliver(activeGuard,MSG,null)
+    textReceipt = sent.receipt
     console.log('  ✓ 文字已确认，回执 '+textReceipt)
-    if (SHARE || AFFECT_PLAN) record({type:'dm',target:SHARE_TARGET,note:MSG.slice(0,40),auto:true,share:true})
+    if (SHARE || AFFECT_PLAN) {
+      try { execFileSync(NODE_EXE, [fileURLToPath(new URL('./quota.mjs',import.meta.url)), 'record','--type','dm','--target',SHARE_TARGET,'--note',MSG.slice(0,40),'--share'], {stdio:'inherit',windowsHide:true,timeout:30000}) }
+      catch { console.error('[dm] 私信已发送，分享额度记账失败；请核查，勿重发') }
+    }
+    if (PIC && !sent.settled) {
+      console.error('[dm] 正文已发送，图片尚未发送；核对正文回执后单独处理图片')
+      process.exit(0)
+    }
     if (PIC) {
       const parent = activeGuard.store.read().events.find(event=>event.kind==='sent'&&event.operationId===activeGuard.token)
       activeGuard = await guardSend({
@@ -301,10 +318,10 @@ try {
   }
   if (PIC) {
     console.log('  正在发送图片，可能需要等待配置的私信冷却')
-    const receipt = await deliver(activeGuard,'',picData)
+    const {receipt} = await deliver(activeGuard,'',picData)
     console.log('  ✓ 图片已确认，回执 '+receipt)
   }
-  console.log('  ✓ 已发送'+(MSG&&PIC?'文字和图片':'')+'；账本按各自回执记录')
+  console.log('  ✓ 已发送'+(MSG&&PIC?'文字和图片':''))
 } catch (error) {
   await releasePrepared()
   if (textReceipt) console.error('文字已发送，图片未确认；不要重发正文。明确失败后可用 --pic 单独重试；结果未知时先核查回执。')

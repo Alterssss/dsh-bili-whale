@@ -1,3 +1,4 @@
+import { atomicWriteText } from './life-persistence.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -50,7 +51,7 @@ export function attachDiary(api,cfg,{event,fullConfig}){
     let old;try{old=fs.readFileSync(paths[scope],'utf8')}catch(e){if(e.code!=='ENOENT')throw e}
     if(old===text)continue
     checkOperation();if(!enabled(api.read()))return {status:'disabled',paths}
-    const tmp=paths[scope]+'.'+uid()+'.tmp';try{fs.writeFileSync(tmp,text,{mode:0o600});fs.renameSync(tmp,paths[scope])}finally{fs.rmSync(tmp,{force:true})}
+    atomicWriteText(paths[scope], text)
    }
    await api.tx(s2=>{const d2=init(s2);d2.lastRender={ok:true,count,latest,at:api.now()};d2.renderDirty=false})
    return {status:'rendered',paths}}finally{await release()}

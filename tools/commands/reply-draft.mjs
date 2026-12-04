@@ -1,3 +1,4 @@
+import { atomicWriteJson } from '../lib/life-persistence.mjs'
 import { HOME } from '../lib/paths.mjs'
 // 待审回复（2026-10-18 主人选 B 档：**发前审核**）——
 //
@@ -39,7 +40,7 @@ const load = () => {
   try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return { items: Array.isArray(j.items) ? j.items : [] } }
   catch { return { items: [] } }
 }
-const save = (o) => { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(o, null, 2) + '\n') }
+const save = o => atomicWriteJson(FILE, o)
 
 if (cmd === 'add') {
   const { oid, bvid, root, parent, who, message, src } = opt

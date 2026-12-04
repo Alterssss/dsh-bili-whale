@@ -1,3 +1,4 @@
+import { atomicWriteJson, readTextWithRetry } from '../lib/life-persistence.mjs'
 import { HOME } from '../lib/paths.mjs'
 import { latestFeedback } from '../lib/dm-feedback.mjs'
 import { apiGet } from '../lib/bili-api.mjs'
@@ -31,12 +32,12 @@ const DEFAULTS = { daily: config().quota?.daily ?? 2, scope: config().quota?.sco
 let corrupt = false
 const load = () => {
   let raw = {}
-  try { raw = JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { if (fs.existsSync(FILE)) corrupt = true }
+  try { raw = JSON.parse(readTextWithRetry(FILE)) } catch { if (fs.existsSync(FILE)) corrupt = true }
   // ⚠️ 只认 log（2026-10-17，Kimi 评审 #4）：daily/scope/shareDaily 永远来自 config（实时）；
   //   以前 load 会把 quota.json 里固化的旧值盖在新配置上 → 设置页改了不生效且无提示 ✗
   return { ...DEFAULTS, log: Array.isArray(raw.log) ? raw.log : [] }
 }
-const save = (q) => { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify({ log: q.log ?? [] }, null, 2) + '\n') }
+const save = q => atomicWriteJson(FILE, {log:q.log ?? []})
 // ── 沉默衰减（2026-10-18 加，主人定）────────────────────────────────
 // 反馈的定义：**任何表态都算**（回她的评论 / 点赞 / 在微信里说一句 / 让她做点事…）
 // 都没有 = 沉默。沉默 ≥ silentAfterDays(3) 天开始降，到 silentStopDays(7) 降到 0
@@ -58,7 +59,7 @@ async function titleOf(bv, cache) {
   } catch { return '' }
 }
 
-const saveFeedback = (f) => { fs.mkdirSync(path.dirname(FEEDBACK), { recursive: true }); fs.writeFileSync(FEEDBACK, JSON.stringify(f, null, 2) + '\n') }
+const saveFeedback = f => atomicWriteJson(FEEDBACK, f)
 /** 沉默天数：从来没反馈过就从"第一次分享"算；返回 { days, cap } */
 function silence() {
   const fb = loadFeedback()
@@ -167,7 +168,13 @@ if (cmd === 'check') {
 if (cmd === 'record') {
   const type = typeof opt.type === 'string' ? opt.type : 'unknown'
   q.log.push({ at: new Date().toISOString(), type, auto: !!opt.auto || !!opt.share, share: !!opt.share, target: opt.target ?? null, note: opt.note ?? null })
-  save(q)
+  try {
+    if (corrupt) throw Error('quota unreadable')
+    save(q)
+  } catch {
+    console.error('[quota] 已发送，额度记账失败；请核查，勿重发')
+    process.exit(0)
+  }
   const usedAuto = q.log.filter((x) => dayOf(x.at) === today() && x.auto && !x.share).length
   const usedShare = q.log.filter((x) => dayOf(x.at) === today() && x.share).length
   console.log(`已记账：${type}${opt.share ? '（分享型·@主人）' : opt.auto ? '（自主）' : '（主人授权）'}${opt.target ? ' → ' + opt.target : ''}   今日分享 ${usedShare}/${q.shareDaily ?? 3}（自主发言不设上限 ✓）`)

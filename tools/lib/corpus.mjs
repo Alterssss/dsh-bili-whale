@@ -1,3 +1,4 @@
+import { atomicWriteJson } from './life-persistence.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -50,11 +51,10 @@ const seed=JSON.parse(fs.readFileSync(new URL('../corpus/seed-v1.json',import.me
 export function createCorpus({dir,now=Date.now}={}){
   if(!dir)throw Error('缺少语料目录')
   const file=path.join(dir,'catalog.json'),activeFile=path.join(dir,'active.json'),selectionFile=path.join(dir,'selections.json')
-  function atomic(target,value){const tmp=target+'.'+crypto.randomUUID()+'.tmp';try{fs.writeFileSync(tmp,JSON.stringify(value),{mode:0o600});fs.renameSync(tmp,target)}finally{fs.rmSync(tmp,{force:true})}}
   function read(){try{const s=JSON.parse(fs.readFileSync(file,'utf8'));if(s.version!==1||!Array.isArray(s.entries)||!Array.isArray(s.sources)||!Array.isArray(s.selections))throw Error('schema');return s}catch(e){if(e.code==='ENOENT')return {version:1,revision:0,entries:[],sources:[],selections:[],disabledSeed:[]};throw Error('语料状态无法读取；本次停止使用本地参考库')}}
   async function tx(fn){fs.mkdirSync(dir,{recursive:true});let release
     for(let i=0;i<80;i++){try{release=await acquireProcessLock(file);break}catch(e){if(i===79)throw e;await new Promise(r=>setTimeout(r,50))}}
-    try{const s=read(),value=fn(s);s.revision++;atomic(file,s);const stat=fs.statSync(file);atomic(activeFile,{version:1,seedVersion:seed.version,catalogSize:stat.size,catalogMtime:stat.mtimeMs,entries:approved(s)});return value}finally{await release()}}
+    try{const s=read(),value=fn(s);s.revision++;atomicWriteJson(file,s);const stat=fs.statSync(file);atomicWriteJson(activeFile,{version:1,seedVersion:seed.version,catalogSize:stat.size,catalogMtime:stat.mtimeMs,entries:approved(s)});return value}finally{await release()}}
   const approved=s=>[...seed.entries.filter(e=>!(s.disabledSeed??[]).includes(e.id)),...s.entries.filter(e=>e.status==='approved')]
   const version=s=>hash(JSON.stringify(approved(s))).slice(0,16)
   function readActive(){
@@ -124,7 +124,7 @@ export function createCorpus({dir,now=Date.now}={}){
     async recordSelection(selection){
       fs.mkdirSync(dir,{recursive:true});let release
       for(let i=0;i<80;i++){try{release=await acquireProcessLock(selectionFile);break}catch(e){if(i===79)throw e;await new Promise(r=>setTimeout(r,50))}}
-      try{const list=selections();list.push({at:now(),version:selection.version,ids:selection.examples.map(e=>e.id),topic:selection.routing.topic,intent:selection.intent});atomic(selectionFile,list.slice(-50));return {recorded:true}}finally{await release()}
+      try{const list=selections();list.push({at:now(),version:selection.version,ids:selection.examples.map(e=>e.id),topic:selection.routing.topic,intent:selection.intent});atomicWriteJson(selectionFile,list.slice(-50));return {recorded:true}}finally{await release()}
     },
     split(){
       const entries=readActive(),parents=new Map()

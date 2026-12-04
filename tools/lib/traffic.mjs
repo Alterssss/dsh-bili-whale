@@ -1,3 +1,4 @@
+import { atomicWriteJson, readTextWithRetry } from './life-persistence.mjs'
 import { resolveHome } from './home.mjs'
 import {diagnose} from './diagnostics.mjs'
 import { activityFetch } from './activity.mjs'
@@ -11,7 +12,7 @@ export const RISK_DEFAULTS = { minGapMs: 1500, readHourly: 600, readDaily: 3000,
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
 export function riskSettings() {
   let cfg = {}
-  try { cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')).risk ?? {} } catch(e) { if(e.code!=='ENOENT'){diagnose('traffic-config-read',e);throw new TrafficError('请求保护配置无法读取，已停止网络请求')} }
+  try { cfg = JSON.parse(readTextWithRetry(configPath)).risk ?? {} } catch(e) { if(e.code!=='ENOENT'){diagnose('traffic-config-read',e);throw new TrafficError('请求保护配置无法读取，已停止网络请求')} }
   const result = { ...RISK_DEFAULTS }
   for (const key of Object.keys(result)) {
     const n = Number(cfg[key])
@@ -43,7 +44,7 @@ export class TrafficError extends Error { constructor(message) { super(message);
 export function createTrafficGuard({ directory, transport = (...a) => globalThis.fetch(...a), settings = riskSettings, now = Date.now, sleep = delay, lockWaitMs = 20000 } = {}) {
   const stateFile = path.join(directory, 'traffic-state.json'), lockFile = stateFile + '.lock'
   function read() {
-    try { const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (!s || typeof s !== 'object'||Array.isArray(s)||['until','nextAt','lastDispatch'].some(k=>s[k]!==undefined&&!Number.isFinite(s[k]))) throw Error('invalid state'); return s }
+    try { const s = JSON.parse(readTextWithRetry(stateFile)); if (!s || typeof s !== 'object'||Array.isArray(s)||['until','nextAt','lastDispatch'].some(k=>s[k]!==undefined&&!Number.isFinite(s[k]))) throw Error('invalid state'); return s }
     catch (e) { if (e.code === 'ENOENT') return {}; throw new TrafficError('请求保护状态损坏，请检查 traffic-state.json；已停止网络请求') }
   }
     async function locked(fn) {
@@ -64,7 +65,7 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
           try {
             const age = Date.now() - fs.statSync(lockFile).mtimeMs
             let meta = null
-            try { meta = JSON.parse(fs.readFileSync(lockFile, 'utf8')) } catch (metadataError) { if (metadataError.code !== 'ENOENT') diagnose('traffic-lock-metadata', metadataError) }
+            try { meta = JSON.parse(readTextWithRetry(lockFile)) } catch (metadataError) { if (metadataError.code !== 'ENOENT') diagnose('traffic-lock-metadata', metadataError) }
             const pid = Number(meta?.pid)
             // 持有者存活状态：alive / dead / unknown
             //   Windows 上对已死 pid 做 kill(pid, 0) 抛的是 EPERM（不是 ESRCH）✗
@@ -88,9 +89,7 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
       }
       try {
         const s = read(), result = fn(s)
-        const temp = stateFile + '.' + process.pid + '.tmp'
-        try { fs.writeFileSync(temp, JSON.stringify(s)); fs.renameSync(temp, stateFile) }
-        finally { fs.rmSync(temp, { force: true }) }
+        atomicWriteJson(stateFile, s)
         return result
       } finally { fs.closeSync(fd); fs.unlinkSync(lockFile) }
     }
@@ -99,7 +98,7 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
     if (s.manual?.[account]) throw new TrafficError('账号需要人工处理登录或验证码；处理后运行 traffic resume --go')
     if (Number(s.until ?? 0) > now()) throw new TrafficError(`请求已暂停，${new Date(s.until).toISOString()} 后再试（${s.reason ?? '平台限制'}）`)
     let legacy = {}
-    try { legacy=JSON.parse(fs.readFileSync(path.join(directory,'api-ban.json'),'utf8'));if(!legacy||typeof legacy!=='object'||Array.isArray(legacy)||legacy.until!==undefined&&!Number.isFinite(Number(legacy.until)))throw Error('invalid ban') } catch(e) { if(e.code!=='ENOENT'){diagnose('traffic-ban-read',e);throw new TrafficError('历史风控状态无法读取，已停止网络请求')} }
+    try { legacy=JSON.parse(readTextWithRetry(path.join(directory,'api-ban.json')));if(!legacy||typeof legacy!=='object'||Array.isArray(legacy)||legacy.until!==undefined&&!Number.isFinite(Number(legacy.until)))throw Error('invalid ban') } catch(e) { if(e.code!=='ENOENT'){diagnose('traffic-ban-read',e);throw new TrafficError('历史风控状态无法读取，已停止网络请求')} }
     if (Number(legacy.until??0)>now()) throw new TrafficError('已有接口风控等待尚未结束，请等待恢复')
   }
   function identity(headers) {
@@ -223,7 +222,7 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
           else s.operations[id].status = 'unknown'
         }
         s.last = { at: now(), endpoint: url.pathname, method, http: response.status, code: Number.isFinite(code)?code:null, phase:bodyError?'response-body-error':'complete',...(bodyError?{errorCode:bodyError}:{}),elapsedMs:now()-startedAt,...timing }
-      })
+      }).catch(() => console.error('[bili-whale] 网络请求已返回，traffic-state 记账失败；请核查，勿重发'))
       return response
     } catch (e) {
       await locked(s => { s.last={at:now(),endpoint:url.pathname,method,phase,elapsedMs:now()-startedAt,...timing,errorCode:String(e.code??e.name??'error').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60)}; if(s.active?.token===requestToken)delete s.active; if (id) { if (!dispatched) delete s.operations[id]; else if (s.operations[id]) s.operations[id].status='unknown' } })
