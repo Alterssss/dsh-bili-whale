@@ -80,6 +80,8 @@ export function formationFreshness(s,cfg,at){
   return {latestOwnerAt:latest?.at??null,latestOwnerConsumed:latest?latest.seq<=c.cursor||(c.consumed??[]).includes(latest.seq):null,
     unconsumedPrimary:remaining.filter(e=>e.kind!=='sent').length,unconsumedSent:remaining.filter(e=>e.kind==='sent').length,
     oldestPendingAgeMin:remaining.length?Math.max(0,Math.floor((at-Math.min(...remaining.map(e=>e.at)))/MIN)):0,
+    newestPendingAgeMs:remaining.length?Math.max(0,at-Math.max(...remaining.map(e=>e.at))):null,
+    oldestUnprocessedAgeMs:remaining.length?Math.max(0,at-Math.min(...remaining.map(e=>e.at))):null,
     archivedUnprocessed:c.archivedUnprocessed??0,todayCommitted:committedToday(c,at).length,todayDailyLimit:cfg.learningDailyJobs,
     todayAttempts:attemptTimes(c).filter(t=>localDay(t)===localDay(at)).length,stage:live?.stage??'idle',
     lastCommittedAt:c.jobs.findLast(j=>j.stage==='committed')?.committedAt??null,

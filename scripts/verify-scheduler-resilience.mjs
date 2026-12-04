@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { lateWakePlan, busyReason, createFreshTrigger } from '../lib/scheduler.js'
+import { createFormationWorker } from '../lib/formation-worker.js'
 
 let pass = 0, fail = 0
 const check = (name, ok, detail = '') => {
@@ -62,6 +63,25 @@ const now = 1_800_000_000_000
   check('带 preferFresh 兼容参数', seen?.allowNew === true && seen?.preferFresh === true && seen?.minimumIntervalSec === 0, JSON.stringify(seen))
 }
 
+// ③.5 preferFresh 真实透传（GPT P5.6-A 的 formation.tick → planFormation）
+{
+  let seen = null
+  const worker = createFormationWorker({
+    complete: Object.assign(async () => ({ action: 'skip' }), { available: () => true }),
+    store: () => ({
+      read: () => ({ settings: { paused: false } }),
+      maintainCognition: async () => {},
+      claimReview: async () => null,
+      claimFormationRetry: async () => null,
+      planFormation: async options => { seen = options; return null },
+    }),
+    config: () => ({ self: { mid: 1 }, owner: { mid: 2 }, life: { enabled: true, learningEnabled: true } }),
+  })
+  const result = await worker.tick({ allowNew: true, preferFresh: true, minimumIntervalSec: 0 })
+  check('preferFresh 真实透传到 planFormation', seen?.preferFresh === true, JSON.stringify(seen))
+  check('形成 tick 无作业时返回 idle', result?.status === 'idle', JSON.stringify(result))
+}
+
 // ④ 源码接线（静态约定）
 {
   check('scheduler 记录 late-wake 诊断', schedulerSrc.includes("health.note('late-wake'"))
@@ -72,7 +92,7 @@ const now = 1_800_000_000_000
   check('主动分享/动态/日记不再吃唤醒冷却', !schedulerSrc.includes('dmBusy||!!sheIsBusy()') && schedulerSrc.includes('function ownerBusyNow()'))
   const indexSrc = fs.readFileSync(path.join(here, '..', 'lib', 'index.js'), 'utf8')
   check('设置页有 fresh-now 路由', indexSrc.includes('/dsh-bili/api/learning/fresh-now') && indexSrc.includes('triggerFreshNow'))
-  check('状态接口透传 learning/freshness', indexSrc.includes('freshness:base.freshness??null'))
+  check('状态接口统一 freshness 字段', indexSrc.includes('function learningView') && indexSrc.includes('newestUnprocessedAgeMs') && indexSrc.includes('learning: learningView('))
 }
 
 console.log('')
