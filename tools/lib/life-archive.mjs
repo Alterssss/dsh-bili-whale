@@ -14,6 +14,7 @@ export const archiveDigest = raw => crypto.createHash('sha256').update(raw).dige
  * References from live memories, proposals, drafts and in-flight jobs are protected.
  */
 export function archiveLifeState(state, { dir, now, cfg }, force = false) {
+  const consumed=new Set(state.cognition?.consumed??[])
   const protectedIDs = new Set([
     ...state.memories.filter(memory => memory.active),
     ...state.proposals.filter(proposal => proposal.status === 'pending'),
@@ -29,7 +30,7 @@ export function archiveLifeState(state, { dir, now, cfg }, force = false) {
   // Preserve a bounded recent unprocessed window; older overflow remains in cold storage.
   for (const event of state.events.filter(event =>
     event.seq > (state.cognition?.cursor ?? 0) &&
-    learningKinds.has(event.kind) &&
+    learningKinds.has(event.kind) && !consumed.has(event.seq) &&
     now() - event.at < cfg.retentionDays * DAY
   ).slice(-200)) {
     protectedIDs.add(event.id)
@@ -61,7 +62,7 @@ export function archiveLifeState(state, { dir, now, cfg }, force = false) {
     }
     const cognition = cognitiveState(state)
     cognition.archivedUnprocessed = (cognition.archivedUnprocessed ?? 0) +
-      archived.filter(event => event.seq > cognition.cursor && learningKinds.has(event.kind)).length
+      archived.filter(event => event.seq > cognition.cursor && !consumed.has(event.seq) && learningKinds.has(event.kind)).length
     const name = 'events-' + now() + '-' + id() + '.json'
     const payload = { version: 1, events: archived }
     atomicWriteJson(path.join(dir, 'archive', name), payload)

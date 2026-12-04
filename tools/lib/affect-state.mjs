@@ -185,8 +185,19 @@ export function affectSettled(s,p,event,at,c){
   if(!refs.length)return
   for(const r of refs){const t=a.topics.find(t=>t.id===r.topicId);t.status='needs-reconcile';t.lastOperationId=p.operationId;t.lastReceipt=event.receipt;t.lastSentEventId=event.id;t.lastDiscussedAt=at;t.reconcile={refs:[r],text:event.text,hash:event.hash,eventId:event.id,operationId:p.operationId,at,attempt:0,initiative:true,visibility:'public'}}
 }
+export async function retryAffectClaimWrite(write){
+  for(const delay of [50,150,400]){
+    try{return await write()}catch(error){if(error.code!=='EPERM')throw error}
+    await new Promise(resolve=>setTimeout(resolve,delay))
+  }
+  try{return await write()}catch(error){
+    if(error.code!=='EPERM')throw error
+    throw Object.assign(Error('主动任务状态写入持续被占用',{cause:error}),{code:'AFFECT_CLAIM_RETRY_EXHAUSTED'})
+  }
+}
 export function attachAffect(api,cfg,fullConfig){
   const {tx,read,now}=api,c=cfg.affect
+  const claimTx=fn=>tx(fn,null,{retryWrite:retryAffectClaimWrite})
   const projected=()=>{const s=read();ensureAffect(s,now());advance(s.affect,now(),c,{paused:!enabled(s,cfg)});return s}
   Object.assign(api,{
     affectContext(scene,full){const s=read()
@@ -198,7 +209,7 @@ export function attachAffect(api,cfg,fullConfig){
     affectExplain(){const s=projected(),a=s.affect;const recentVideos=s.events.filter(e=>e.kind==='video-read'&&e.origin==='video').slice(-12).map(e=>({id:e.id,at:e.at,seq:e.seq,subtitle:e.data?.subtitle===true,textCharacters:e.text?.length??0,materialKind:videoMaterial(e)?.kind??null}));return {status:api.affectStatus(),recentVideos,cursor:a.cursor,lastAnalysisAt:a.lastAnalysisAt,changes:a.recentChanges.slice(-20),topics:a.topics.filter(activeTopic).map(t=>({id:t.id,summary:t.summary,reasonToShare:t.reasonToShare,status:t.status,kind:topicKind(t)}))}},
     claimAffectJob(){const full=typeof fullConfig==='function'?fullConfig():fullConfig
       const quiet=full?.owner?.mid?shareSilence(full,now()):null
-      return tx(s=>{
+      return claimTx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
       if(quiet?.active&&quiet.base>=a.lastOwnerAt&&a.quietSince!==quiet.base){
         const delta=Math.max(0,Math.min(2,30-a.daily.negativeMood,a.mood.value+100))
@@ -239,7 +250,7 @@ export function attachAffect(api,cfg,fullConfig){
     repairAffectTopics({apply=false}={}){
       return apply?tx(s=>repairAffectTopics(s.affect,now())):repairAffectTopics(read().affect??initialAffect(now()),now())
     },
-    claimAffectCoverage({batch=false}={}){return tx(s=>{
+    claimAffectCoverage({batch=false}={}){return claimTx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
       const due=a.topics.filter(t=>t.status==='needs-reconcile'&&publicTopic(t)&&t.reconcile?.visibility==='public'&&(!t.reconcile.expiresAt||t.reconcile.expiresAt<=now()))
       for(const t of due.filter(t=>t.reconcile.attempt>=2)){
@@ -273,7 +284,7 @@ export function attachAffect(api,cfg,fullConfig){
     affectPreview(full,env={}){const s=projected(),a=s.affect;if(full.share?.via==='comment'){const reason=!enabled(s,cfg)||full.share?.enabled===false||a.initiativeBlocked?'disabled':!publicTopics(a,now()).length?'no-public-topic':!inWindow(full.night??{},now())?'outside-window':env.busy?'busy':env.networkPaused?'network':null;const at=now(),opportunity=chatOpportunity(s,full,at)
       const chatReason=planCheck(s,cfg,full,at,null,{opportunity})??(env.busy?'busy':env.networkPaused?'network':null)
       return {eligible:!reason,reason,mode:'scheduled-browse-comment',privateChat:{eligible:!chatReason,reason:chatReason,kind:opportunity?.kind??null},status:api.affectStatus()}}const reason=planCheck(s,cfg,full,now(),null);return {eligible:!reason&&!env.busy&&!env.networkPaused,reason:reason??(env.busy?'busy':env.networkPaused?'network':null),status:api.affectStatus()}},
-    claimAffectInitiative(full,env={}){return tx(s=>{
+    claimAffectInitiative(full,env={}){return claimTx(s=>{
       const a=s.affect;advance(a,now(),c,{paused:!enabled(s,cfg)})
       if(a.pendingInitiative&&!a.pendingInitiative.operationId&&a.pendingInitiative.sessionDraft?.status!=='submitted'&&['generating','ready'].includes(a.pendingInitiative.status)&&a.pendingInitiative.expiresAt<=now())a.pendingInitiative.status='expired'
       if(a.pendingInitiative?.sessionDraft?.status==='submitted'||env.busy||env.networkPaused)return null
