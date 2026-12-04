@@ -84,10 +84,16 @@ function text(node) {
 const exportNeedle = '    exports.apply = apply;'
 assert.ok(source.includes(exportNeedle), 'client.js 导出形状已变化，无法注入离线测试入口')
 const instrumented = source.replace(exportNeedle,
-  '    window.__clientTest = { FIELDS, Row, PendingEditor, setPath };\n' + exportNeedle)
+  '    window.__clientTest = { FIELDS, Row, LifePanel, PendingEditor, setPath };\n' + exportNeedle)
 let definition
 const requests = []
 const window = { __ModuleLoader__: { load: value => { definition = value } } }
+const lifeState = () => ({
+  paused: false, events: 30, archives: 1, pending: [], proposals: [], memories: [], threads: [],
+  formationWorker: { status: 'idle', stage: 'extract' },
+})
+let learningReply = () => ({ ok: true, result: { worker: { status: 'idle', stage: 'extract' } } })
+let freshReply = async () => { throw Error('UNEXPECTED_FRESH_NOW') }
 const fetch = async (url, options = {}) => {
   requests.push({ url, options })
   if (url === '/dsh-bili/api/pending') {
@@ -95,6 +101,12 @@ const fetch = async (url, options = {}) => {
   }
   if (url === '/dsh-bili/api/pending/approve') return { ok: true, json: async () => ({ ok: true, rpid: 456 }) }
   if (url === '/dsh-bili/api/pending/reject') return { ok: true, json: async () => ({ ok: true }) }
+  if (url === '/dsh-bili/api/life') {
+    const action = options.body ? JSON.parse(options.body).action : null
+    if (action === 'learning-status') return { ok: true, json: async () => learningReply() }
+    return { ok: true, json: async () => ({ ok: true, state: lifeState() }) }
+  }
+  if (url === '/dsh-bili/api/learning/fresh-now') return freshReply(url, options)
   throw Error('NETWORK_FORBIDDEN: ' + url)
 }
 vm.runInNewContext(instrumented, {
@@ -103,7 +115,7 @@ vm.runInNewContext(instrumented, {
 }, { filename: file })
 assert.ok(definition?.factory)
 definition.factory(name => { assert.equal(name, 'react'); return React })
-const { FIELDS, Row, PendingEditor, setPath } = window.__clientTest
+const { FIELDS, Row, LifePanel, PendingEditor, setPath } = window.__clientTest
 
 const pending = renderer(PendingEditor, {})
 pending.render()
@@ -159,5 +171,101 @@ assert.equal(regularBox.props.checked, false)
 regularBox.props.onChange({ target: { checked: true } })
 assert.deepEqual(plain(regularWrites), [{ path: ['chat', 'dynamic'], value: true }])
 pass('普通开关仍保持正向读写，不受反向开关影响')
+
+async function renderLifePanel() {
+  const view = renderer(LifePanel, {})
+  view.render()
+  await view.runEffects()
+  view.render()
+  return view
+}
+const freshnessSummary = view => findAll(view.tree, node => node.props?.['data-testid'] === 'learning-freshness')[0]
+const freshnessButton = view => findAll(view.tree, node => node.type === 'button' && ['立即保鲜', '保鲜中…', '归纳运行中'].includes(text(node)))[0]
+const freshRequests = () => requests.filter(x => x.url === '/dsh-bili/api/learning/fresh-now')
+
+learningReply = () => ({ ok: true, result: {
+  freshness: {
+    latestOwnerConsumed: false,
+    newestUnprocessedAgeMs: 5 * 60_000,
+    unconsumedPrimary: 7,
+    unconsumedSent: 21,
+    oldestUnprocessedAgeMs: 2 * 60 * 60_000,
+    todayCommitted: 3,
+    todayDailyLimit: 10,
+    todayAttempts: 5,
+    lastSuccessAt: '2026-12-04T12:00:00.000Z',
+    lastFailureCode: 'FORMATION_TIMEOUT',
+    nextRetryAt: '2026-12-04T12:05:00.000Z',
+  },
+  archivedUnprocessed: 4,
+  worker: { status: 'idle', stage: 'extract' },
+} })
+const fullLife = await renderLifePanel()
+const fullSummary = text(freshnessSummary(fullLife))
+for (const expected of [
+  '最近主人消息 未归纳', '最新未处理 5 分钟', '主事件 7', 'sent 背景 21',
+  '最老 2 小时 0 分', '冷存储 4', '成功 3 / 10', '尝试 5', '运行：extract',
+  '最近失败码 FORMATION_TIMEOUT', '2026',
+]) assert.ok(fullSummary.includes(expected), `新鲜度摘要缺少：${expected}`)
+assert.ok(text(fullLife.tree).includes('冷存储整理，不等于完成归纳'))
+assert.ok(freshnessButton(fullLife))
+assert.equal(freshnessButton(fullLife).props.disabled, false)
+pass('记忆新鲜度完整摘要、归档口径提示与 idle 按钮状态')
+
+learningReply = () => ({ ok: true, result: { archivedUnprocessed: 2, worker: { status: 'idle' } } })
+const fallbackLife = await renderLifePanel()
+const fallbackSummary = text(freshnessSummary(fallbackLife))
+for (const expected of [
+  '最近主人消息 —', '最新未处理 —', '主事件 —', 'sent 背景 —', '最老 —',
+  '冷存储 2', '成功 — / —', '尝试 —', '最近失败码 —', '下次重试 —',
+]) assert.ok(fallbackSummary.includes(expected), `freshness 降级缺少：${expected}`)
+pass('缺失 freshness 字段时全部新增指标优雅降级')
+
+learningReply = () => ({ ok: true, result: { worker: { status: 'idle', stage: 'extract' } } })
+let releaseFresh
+freshReply = () => new Promise(resolve => {
+  releaseFresh = () => resolve({ ok: true, json: async () => ({ ok: true, result: {
+    message: '已优先处理最近对话', freshness: { todayCommitted: 4 }, worker: { status: 'idle' },
+  } }) })
+})
+const lockedLife = await renderLifePanel()
+const freshBefore = freshRequests().length
+const firstFresh = freshnessButton(lockedLife).props.onClick()
+await freshnessButton(lockedLife).props.onClick()
+assert.equal(freshRequests().length, freshBefore + 1, '请求锁未拦住同 tick 重复点击')
+lockedLife.render()
+assert.equal(freshnessButton(lockedLife).props.disabled, true)
+assert.equal(text(freshnessButton(lockedLife)), '保鲜中…')
+releaseFresh()
+await firstFresh
+lockedLife.render()
+assert.ok(text(freshnessSummary(lockedLife)).includes('已优先处理最近对话'))
+assert.equal(freshnessButton(lockedLife).props.disabled, false)
+const freshPost = freshRequests().at(-1)
+assert.equal(freshPost.options.method, 'POST')
+assert.equal(freshPost.options.body, '{}')
+assert.equal(freshPost.options.headers.accept, 'application/json')
+pass('立即保鲜 POST、请求中禁用、防重入与成功提示')
+
+learningReply = () => ({ ok: true, result: { worker: { status: 'idle' } } })
+freshReply = async () => ({ ok: false, json: async () => ({ ok: false, code: 'FORMATION_BUSY', error: '归纳 worker 正忙' }) })
+const failedLife = await renderLifePanel()
+await freshnessButton(failedLife).props.onClick()
+failedLife.render()
+const failure = findAll(failedLife.tree, node => node.props?.role === 'alert').map(text).join('\n')
+assert.match(failure, /FORMATION_BUSY/)
+assert.match(failure, /归纳 worker 正忙/)
+assert.equal(freshnessButton(failedLife).props.disabled, false)
+pass('立即保鲜失败码展示与失败后按钮恢复')
+
+learningReply = () => ({ ok: true, result: { worker: { status: 'running', stage: 'review' } } })
+const runningBefore = freshRequests().length
+const runningLife = await renderLifePanel()
+assert.equal(freshnessButton(runningLife).props.disabled, true)
+assert.equal(text(freshnessButton(runningLife)), '归纳运行中')
+assert.ok(text(freshnessSummary(runningLife)).includes('运行：review'))
+await freshnessButton(runningLife).props.onClick()
+assert.equal(freshRequests().length, runningBefore)
+pass('worker 运行中禁用立即保鲜且不会发送请求')
 
 console.log(`CLIENT UI PASS: ${checks} groups; network forbidden; no real config or credentials read`)

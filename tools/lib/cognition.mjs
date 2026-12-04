@@ -47,7 +47,75 @@ export function changeRevision(s,{policy=false,permission=false}={}){
   if(policy||permission)for(const d of s.drafts)if(['editing','pending'].includes(d.status)){d.status='discarded';d.reason='memory-policy-changed'}
 }
 export const learningKinds=new Set(['received','observed','video-read','sent','activity-result'])
-function evidenceView(e){return {id:e.id,at:e.at,seq:e.seq,kind:e.kind,text:String(e.text??'').slice(0,2000),truncated:String(e.text??'').length>2000,origin:e.origin,verifiedRole:e.verifiedRole,channel:e.channel,replyTo:e.replyTo,visibility:visible(e,'public')?'public':'private',phase:e.phase,receipt:e.receipt,target:e.target,originEvidenceIds:e.originEvidenceIds}}
+const MIN=60000, HOUR=60*MIN
+const localDay=at=>new Date(at+8*HOUR).toISOString().slice(0,10)
+const normalizedChannel=e=>e.channel==='bili-dm'?'dm':e.channel
+const committedToday=(c,at)=>c.jobs.filter(j=>j.stage==='committed'&&localDay(j.committedAt??j.at)===localDay(at))
+function remainingEvents(s,c){
+  const consumed=new Set(c.consumed),deleted=new Set(c.deletedIds)
+  return s.events.filter(e=>learningKinds.has(e.kind)&&e.seq>c.cursor&&!consumed.has(e.seq)&&!deleted.has(e.id))
+}
+function consumeEvents(s,c,events){
+  const used=new Set(c.consumed),deleted=new Set(c.deletedIds)
+  for(const e of events)used.add(e.seq)
+  for(const e of s.events.filter(e=>e.seq>c.cursor&&learningKinds.has(e.kind)).sort((a,b)=>a.seq-b.seq)){
+    if(!used.has(e.seq)&&!deleted.has(e.id))break
+    c.cursor=e.seq
+  }
+  c.consumed=[...used].filter(seq=>seq>c.cursor).sort((a,b)=>a-b)
+}
+function attemptTimes(c){
+  return c.formationAttempts??c.jobs.map(j=>j.at)
+}
+function takeAttempt(c,at){
+  const times=attemptTimes(c).filter(t=>at-t<DAY)
+  if(times.filter(t=>at-t<HOUR).length>=24)return false
+  c.formationAttempts=[...times,at]
+  return true
+}
+export function formationFreshness(s,cfg,at){
+  const c=cognitiveState(s),remaining=remainingEvents(s,c),latest=s.events.findLast(e=>e.kind==='received'&&e.verifiedRole==='owner')
+  const live=c.jobs.findLast(j=>['extract','review','review_pending','retry_pending'].includes(j.stage))
+  const retry=[live?.retryAt,...Object.values(c.eventRetryAt??{})].filter(t=>t>at)
+  return {latestOwnerAt:latest?.at??null,latestOwnerConsumed:latest?latest.seq<=c.cursor||(c.consumed??[]).includes(latest.seq):null,
+    unconsumedPrimary:remaining.filter(e=>e.kind!=='sent').length,unconsumedSent:remaining.filter(e=>e.kind==='sent').length,
+    oldestPendingAgeMin:remaining.length?Math.max(0,Math.floor((at-Math.min(...remaining.map(e=>e.at)))/MIN)):0,
+    newestPendingAgeMs:remaining.length?Math.max(0,at-Math.max(...remaining.map(e=>e.at))):null,
+    oldestUnprocessedAgeMs:remaining.length?Math.max(0,at-Math.min(...remaining.map(e=>e.at))):null,
+    archivedUnprocessed:c.archivedUnprocessed??0,todayCommitted:committedToday(c,at).length,todayDailyLimit:cfg.learningDailyJobs,
+    todayAttempts:attemptTimes(c).filter(t=>localDay(t)===localDay(at)).length,stage:live?.stage??'idle',
+    lastCommittedAt:c.jobs.findLast(j=>j.stage==='committed')?.committedAt??null,
+    lastErrorCode:c.history?.findLast(h=>h.code)?.code??null,nextRetryAt:retry.length?Math.min(...retry):null,
+    orphanSentConsumed:c.orphanSentConsumed??0}
+}
+function turnGroups(s,pending,c,at){
+  const deleted=new Set(c.deletedIds)
+  const received=s.events.filter(e=>e.kind==='received'&&!deleted.has(e.id))
+  const groups=new Map(pending.filter(e=>e.kind!=='sent').map(e=>[e.id,{anchor:e,background:[]}]))
+  const orphans=[]
+  for(const sent of pending.filter(e=>e.kind==='sent')){
+    let best=null,bestRank=Infinity
+    for(const incoming of received){
+      if(!normalizedChannel(sent)||normalizedChannel(sent)!==normalizedChannel(incoming))continue
+      const distance=Math.abs(sent.at-incoming.at),sameTask=!!sent.taskId&&sent.taskId===incoming.taskId
+      if(!sameTask&&distance>10*MIN)continue
+      const rank=sameTask?-1/(1+distance):distance
+      if(rank<bestRank){best=incoming;bestRank=rank}
+    }
+    if(!best){if(at-sent.at>=10*MIN)orphans.push(sent);continue}
+    if(!groups.has(best.id))groups.set(best.id,{anchor:best,background:[]})
+    groups.get(best.id).background.push(sent)
+  }
+  return {groups:[...groups.values()],orphans}
+}
+function jobEvents(s,j){
+  return j.inputs.map(ref=>{
+    const view=evidenceView(cognitionIndexes(s).byId.get(ref.id))
+    if(ref.textLimit!==undefined&&view.text.length>ref.textLimit){view.text=view.text.slice(0,ref.textLimit);view.truncated=true}
+    return ref.backgroundOf?{...view,backgroundOf:ref.backgroundOf}:view
+  })
+}
+function evidenceView(e){return {id:e.id,at:e.at,seq:e.seq,kind:e.kind,text:String(e.text??'').slice(0,2000),truncated:String(e.text??'').length>2000,origin:e.origin,verifiedRole:e.verifiedRole,channel:e.channel,replyTo:e.replyTo,causedBy:e.causedBy,relatedTo:e.relatedTo,visibility:visible(e,'public')?'public':'private',phase:e.phase,receipt:e.receipt,target:e.target,originEvidenceIds:e.originEvidenceIds}}
 function allOrigins(events,ids,seen=new Set()){
   const out=[]
   for(const id of ids){if(seen.has(id))continue;seen.add(id);const e=events.get(id);if(!e)throw Error('证据链缺失');const parents=e.originEvidenceIds??[id];if(parents.length===1&&parents[0]===id)out.push(id);else out.push(...allOrigins(events,parents,seen))}
@@ -67,6 +135,30 @@ function cognitiveUse(input){
     try{use[field]=text(input[field],max)}catch{throw Error('认知候选需要有效的 '+field+'（非空且不超限）')}
   }
   return use
+}
+// Interpret relative deadlines at the time of the verified owner's words (UTC+8).
+function ownerDeadline(refs,quotes,proposed){
+  const ends=[]
+  for(const e of refs.filter(e=>e.verifiedRole==='owner')){
+    for(const q of quotes.filter(q=>q.eventId===e.id&&typeof q.text==='string'&&e.text.includes(q.text))){
+      const local=new Date(e.at+8*HOUR),start=Date.parse(localDay(e.at)+'T00:00:00+08:00')
+      const day=(local.getUTCDay()+6)%7,words=q.text
+      if(/今天|今晚|今日/.test(words))ends.push(start+DAY)
+      if(/明天|明晚/.test(words))ends.push(start+2*DAY)
+      if(/周末(?:前|之前)/.test(words))ends.push(start+(5-day)*DAY)
+      if(/这周|本周|这星期/.test(words))ends.push(start+(7-day)*DAY)
+      if(/本月|这个月/.test(words))ends.push(Date.UTC(local.getUTCFullYear(),local.getUTCMonth()+1,1)-8*HOUR)
+      const duration=words.match(/(?:未来|接下来|这)(\d{1,3})天/)
+      if(duration&&Number(duration[1])>0)ends.push(start+Number(duration[1])*DAY)
+      const date=words.match(/(?:截至|直到|到)\s*(\d{4})[-年](\d{1,2})[-月](\d{1,2})/)
+      if(date)ends.push(Date.UTC(+date[1],+date[2]-1,+date[3]+1)-8*HOUR)
+      if(/这段时间|近期|这几天|这阶段|这一阶段|期间|结束前/.test(words)){
+        const horizon=e.at+7*DAY
+        ends.push(Number.isFinite(proposed)&&proposed>e.at?Math.min(proposed,horizon):horizon)
+      }
+    }
+  }
+  return ends.length?Math.min(...ends):null
 }
 function normalizeCandidate(s,j,input,now){
   const types=['fact','episodic','pattern','understanding','preference','expression_policy','commitment']
@@ -110,6 +202,10 @@ function normalizeCandidate(s,j,input,now){
     c.effect=input.effect;c.scope={...c.scope,scene:input.scope.scene,field:input.scope.field,value:text(input.scope.value,200)}
     if(!['watch','recommend','public','private','all'].includes(c.scope.scene))throw Error('程序偏好场景无效')
   }
+  if(['preference','commitment'].includes(c.type)){
+    const deadline=ownerDeadline(refs,c.quotes,input.expiresAt)
+    if(deadline!==null)c.expiresAt=deadline
+  }
   c.ownerEvidence=refs.some(e=>e.verifiedRole==='owner')
   c.requestedAuthority=input.epistemic==='owner_explicit'?'owner_explicit':'inferred'
   // The classifier cannot elevate model/legacy text to a verified owner directive.
@@ -123,12 +219,12 @@ function memoryForFormation(m){
 }
 function relationReviewInput(s,j){
  const ids=new Set([...(j.relations??[]).map(r=>r.memoryId),...(j.candidates??[]).map(c=>c.baseId).filter(Boolean)])
- return {events:j.inputs.map(r=>evidenceView(cognitionIndexes(s).byId.get(r.id))),candidates:j.candidates,relations:j.relations??[],memories:s.memories.filter(m=>ids.has(m.id)).map(memoryForFormation),summary:j.summary}
+ return {events:jobEvents(s,j),candidates:j.candidates,relations:j.relations??[],memories:s.memories.filter(m=>ids.has(m.id)).map(memoryForFormation),summary:j.summary}
 }
 function candidateEvidence(s,candidate,d){
  const old=candidate.baseId?s.memories.find(m=>m.id===candidate.baseId):null
  if(candidate.baseId&&(!old||!old.active||(old.version??1)!==candidate.baseVersion))throw Error('归纳替换目标版本冲突')
- const explicit=candidate.subject!=='self'&&candidate.requestedAuthority==='owner_explicit'&&candidate.ownerEvidence&&d.explicitDirective===true&&d.longTerm===true
+ const explicit=candidate.subject!=='self'&&candidate.requestedAuthority==='owner_explicit'&&candidate.ownerEvidence&&d.explicitDirective===true&&(d.longTerm===true||Number.isFinite(candidate.expiresAt))
  const roots=candidate.originEvidenceIds.map(id=>cognitionIndexes(s).byId.get(id))
  const observations=roots.filter(e=>e&&(selfAction(e)||e.kind==='received'&&e.verifiedRole==='owner'||e.kind==='video-read'||e.kind==='observed'&&e.origin!=='model'))
  const independentKeys=unique(observations.map(e=>selfAction(e)?selfKey(e):e.kind==='video-read'?'video:'+e.target:e.id))
@@ -147,12 +243,18 @@ function queueRetry(s,j,stage,diagnostic,at,cfg){
    const limit=Math.max(1,Math.floor(fresh.length/2))
    c.extractBatchLimit=Math.min(c.extractBatchLimit??12,limit)
    // Dropped inputs stay unconsumed and are eligible for later jobs.
-   j.inputs=fresh.slice(0,limit);j.through=Math.max(...j.inputs.map(r=>cognitionIndexes(s).byId.get(r.id).seq))
+   const anchorIds=unique(fresh.map(ref=>ref.backgroundOf??ref.id))
+   const keep=new Set(anchorIds.slice(0,Math.max(1,Math.floor(anchorIds.length/2))))
+   j.inputs=j.inputs.filter(ref=>keep.has(ref.backgroundOf??ref.id));j.through=Math.max(...j.inputs.map(r=>cognitionIndexes(s).byId.get(r.id).seq))
   }
  }
  const retry=j.failures[stage]<3&&j.permissionVersion===(s.settings.permissionVersion??0)&&!s.settings.paused&&!cfg.paused&&cfg.learningEnabled&&cfg.enabled
  j.tokenHash=null;j.reason=diagnostic.reason
  j.stage=retry?'retry_pending':'failed';j.retryStage=stage;j.retryAt=at+60000*2**(j.failures[stage]-1);j.expiresAt=at+Math.max(cfg.learningLeaseSec*1000,10*60000)
+ if(!retry){
+   c.eventRetryAt=Object.fromEntries(Object.entries(c.eventRetryAt??{}).filter(([,until])=>until>at))
+   for(const ref of j.inputs)c.eventRetryAt[ref.id]=at+HOUR
+ }
  formationHistory(c,j,stage,diagnostic,at,retry?'retry_pending':'failed')
 }
 function expireFormation(s,at,cfg){
@@ -182,53 +284,97 @@ export function attachCognition(api,{event,account,owner,cfg}){
       if(channel!=='bili-dm'&&!cognitiveState(s).bindings.some(b=>b.channel===channel&&b.senderId===String(input.actor)&&b.enabled))throw Error('外部通道未绑定')
       const key='incoming:'+channel+':'+input.messageId,old=cognitionIndexes(s).byKey.get(key)??api.search(key,{archives:true,limit:100}).find(e=>e.key===key);if(old)return old
       const c=cognitiveState(s),prior=c.working.outbound.filter(x=>now()-x.at<DAY&&['apiAccepted','visibilityConfirmed'].includes(x.phase))
-      const match=input.replyTo?prior.find(x=>x.id===input.replyTo||x.receipt===input.replyTo):prior.length===1?prior[0]:null
+      const channelName=channel==='bili-dm'?'dm':channel
+      const accepted=s.events.filter(e=>selfAction(e)&&normalizedChannel(e)===channelName&&
+        (channelName!=='dm'||String(e.target)===String(owner)))
+      const references=input.replyTo?accepted.filter(e=>e.id===input.replyTo||String(e.receipt)===String(input.replyTo)):[]
+      const nearby=accepted.filter(e=>e.data?.initiative&&e.data.planId&&now()-e.at<=10*MIN&&now()>=e.at)
+      const causal=references.length===1&&references[0].data?.initiative===true&&references[0].data?.planId&&references[0].data?.topicId?references[0]:null
+      const possible=!input.replyTo&&nearby.length===1?nearby[0]:null
+      const quoted=references.length===1?references[0]:null
+      const match=input.replyTo?quoted:!possible&&prior.length===1?prior[0]:null
+
       const episodeId=match?.episodeId??'episode:'+uid()
       const shared=input.contentKind==='share'
       // 纯图片私信没有正文：给一个占位，否则整条消息会因为"记忆文本为空"被丢掉。
       const body=[String(input.text??'').trim(),input.imageUrl?'[图片]':''].filter(Boolean).join('\n')||''
       if(!body)throw Error('记忆文本为空或超限')
-      const e=event(s,'received',{key,text:text(body,12000),target:'dm:'+owner,actor:String(owner),origin:shared?'external':'owner',channel,externalMessageId:String(input.messageId),replyTo:match?.id??null,episodeId,data:{visibility:'private',affectExplicitReply:!!input.replyTo,replyAmbiguous:!match&&prior.length>1,...(input.imageUrl?{imageUrl:String(input.imageUrl),imageWidth:Number(input.imageWidth)||0,imageHeight:Number(input.imageHeight)||0}:{})}})
+      const e=event(s,'received',{key,text:text(body,12000),target:'dm:'+owner,actor:String(owner),...(input.taskId?{taskId:String(input.taskId)}:{}),
+        ...(causal?{causedBy:causal.id}:possible?{relatedTo:possible.id}:{}),origin:shared?'external':'owner',channel,externalMessageId:String(input.messageId),replyTo:match?.id??null,episodeId,data:{visibility:'private',affectExplicitReply:!!input.replyTo&&!!match,replyAmbiguous:!match&&prior.length>1,...(input.imageUrl?{imageUrl:String(input.imageUrl),imageWidth:Number(input.imageWidth)||0,imageHeight:Number(input.imageHeight)||0}:{})}})
       if(!shared)e.verifiedRole='owner'
       const row=c.working.exchanges.find(x=>x.id===e.id);if(row){row.episodeId=episodeId;row.replyTo=e.replyTo}
       return e
     })},
-    planFormation({force=false,minimumIntervalSec=0}={}){return tx(s=>{
+    planFormation({force=false,minimumIntervalSec=0,preferFresh=false}={}){return tx(s=>{
       if(!Number.isInteger(minimumIntervalSec)||minimumIntervalSec<0||minimumIntervalSec>86400)throw Error('归纳间隔无效')
       const c=cognitiveState(s)
       if(!cfg.enabled||!cfg.learningEnabled||s.settings.paused||cfg.paused)return null
       expireFormation(s,now(),cfg)
       const active=c.jobs.find(j=>['extract','review','review_pending','retry_pending'].includes(j.stage)&&j.expiresAt>now());if(active)return null
-      if(!force&&now()-c.lastRunAt<Math.max(cfg.learningIntervalSec,minimumIntervalSec)*1000)return null
-      const today=new Date(now()).toISOString().slice(0,10)
-      if(c.jobs.filter(j=>j.day===today).length>=cfg.learningDailyJobs)return null
-      const deleted=new Set(c.deletedIds)
-      // 已消费但还没被 cursor 跨过的 seq（跳读留下的），不再重复选中 ✓
-      const consumedSet=new Set(c.consumed??[])
-      const eligible=s.events.filter(e=>e.seq>c.cursor&&learningKinds.has(e.kind)&&!deleted.has(e.id)&&!consumedSet.has(e.seq))
-      if(!eligible.length)return null
-      // Alternate oldest and newest unprocessed evidence; new arrivals cannot starve backlog.
-      const ordered=[...eligible].sort((a,b)=>a.seq-b.seq),freshOrder=[]
-      for(let lo=0,hi=ordered.length-1;lo<=hi;){freshOrder.push(ordered[lo++]);if(lo<=hi)freshOrder.push(ordered[hi--])}
-      const lastLimited=c.jobs.findLast(j=>j.lastDiagnostic?.stage==='extract'&&j.lastDiagnostic?.code==='FORMATION_FINISH_INVALID'&&['max-tokens','length'].includes(j.lastDiagnostic?.details?.kind))
-      const limit=c.extractBatchLimit??(lastLimited?Math.max(1,Math.min(12,Math.floor(lastLimited.inputs.length/2))):12)
-      const selected=[];let bytes=0
-      const add=e=>{const n=Buffer.byteLength(JSON.stringify(evidenceView(e)));if(bytes+n>24576)return false;selected.push(e);bytes+=n;return true}
-      for (const e of freshOrder) {
-        if (selected.length >= limit) break
-        add(e) // An item that does not fit must not prevent trying later, smaller items.
+      const at=now(),today=localDay(at),commits=committedToday(c,at)
+      const pending=remainingEvents(s,c)
+      const {groups,orphans}=turnGroups(s,pending,c,at)
+      // Store-only closure consumes no model job. Wait past the pairing window first.
+      if(cfg.learningDailyJobs>0&&orphans.length&&at-(c.lastOrphanAt??0)>=10*MIN){
+        const chunk=orphans.slice(0,12)
+        consumeEvents(s,c,chunk);c.orphanSentConsumed=(c.orphanSentConsumed??0)+chunk.length;c.lastOrphanAt=at
       }
-      if(!selected.length)throw Error('单事件超过归纳预算')
-      // A little prior evidence helps reinforcement without taking fresh evidence's budget.
-      for (const e of s.events.filter(e=>learningKinds.has(e.kind)&&e.seq<=c.cursor&&now()-e.at<14*DAY).slice(-4)) add(e)
+      if(commits.length>=cfg.learningDailyJobs)return null
+      const quietSince=at-5*MIN
+      const latestOwner=s.events.findLast(e=>e.kind==='received'&&e.verifiedRole==='owner')
+      const available=groups.filter(g=>{
+        if([g.anchor,...g.background].some(e=>(c.eventRetryAt?.[e.id]??0)>at))return false
+        if(force||preferFresh||g.anchor.verifiedRole!=='owner')return true
+        const end=Math.max(g.anchor.at,...g.background.map(e=>e.at))
+        return end<=quietSince&&!(latestOwner?.at>quietSince&&latestOwner.at-end<=10*MIN)
+      })
+      const fresh=available.filter(g=>at-g.anchor.at<DAY)
+        .sort((a,b)=>Number(b.anchor.verifiedRole==='owner')-Number(a.anchor.verifiedRole==='owner')||b.anchor.at-a.anchor.at)
+      const debt=available.filter(g=>at-g.anchor.at>=DAY).sort((a,b)=>a.anchor.seq-b.anchor.seq)
+      const hour=new Date(at+8*HOUR).getUTCHours(),limit=cfg.learningDailyJobs
+      const reserve=hour<18&&limit>1?Math.max(1,Math.floor(limit/4)):0
+      const debtAllowance=Math.min(limit-reserve,Math.ceil(limit*(hour+1)/24))
+      const debtDue=debt.length&&commits.filter(j=>j.pool==='debt').length<debtAllowance
+      const pool=debtDue&&(!fresh.length||!preferFresh&&commits.at(-1)?.pool==='fresh')?'debt':'fresh'
+      if(!force&&commits.length>=limit-reserve)return null
+      const ordered=pool==='debt'?debt:fresh
+      if(!ordered.length)return null
+      const interval=pool==='debt'?60:cfg.learningIntervalSec
+      if(!force&&!preferFresh&&at-c.lastRunAt<Math.max(interval,minimumIntervalSec)*1000)return null
+      const freshLimit=c.extractBatchLimit??12,selected=[],background=new Map(),textLimits=new Map()
+      let bytes=0
+      const add=e=>{
+        const cost=Buffer.byteLength(JSON.stringify(evidenceView(e)))+100
+        if(bytes+cost>24576)return false
+        selected.push(e);bytes+=cost;return true
+      }
+      let groupCount=0
+      for(const group of ordered){
+        const members=[group.anchor,...group.background]
+        const views=members.map(evidenceView)
+        let textLimit=2000
+        const measure=()=>views.reduce((sum,v)=>sum+Buffer.byteLength(JSON.stringify({...v,text:v.text.slice(0,textLimit)}))+100,0)
+        let size=measure()
+        if(!selected.length){
+          while(size>24576&&textLimit>32){textLimit=Math.floor(textLimit/2);size=measure()}
+        }
+        if(bytes+size>24576)continue
+        selected.push(...members);bytes+=size
+        for(const sent of group.background)background.set(sent.id,group.anchor.id)
+        if(textLimit<2000)for(const e of members)textLimits.set(e.id,textLimit)
+        if(++groupCount>=freshLimit)break
+      }
+      if(!selected.length||!takeAttempt(c,at))return null
+      for(const e of s.events.filter(e=>learningKinds.has(e.kind)&&e.seq<=c.cursor&&e.kind!=='sent'&&!c.deletedIds.includes(e.id)&&!selected.some(x=>x.id===e.id)&&at-e.at<14*DAY).slice(-4))add(e)
+      selected.sort((a,b)=>a.seq-b.seq)
       const query=selected.filter(e=>e.seq>c.cursor).map(e=>e.text??'').join(' ')
       const score=m=>contextScore(query,[m.text,m.appliesTo,m.falsifiedBy].filter(Boolean).join(' '))
       const memories=s.memories.filter(m=>m.active).sort((a,b)=>score(b)-score(a)||(b.at??0)-(a.at??0)).slice(0,30).map(memoryForFormation)
       while(Buffer.byteLength(JSON.stringify({events:selected.map(evidenceView),memories}))>32768&&memories.length)memories.pop()
-      const token=crypto.randomBytes(24).toString('hex'),j={id:uid(),day:today,stage:'extract',at:now(),expiresAt:now()+cfg.learningLeaseSec*1000,tokenHash:digest(token),permissionVersion:s.settings.permissionVersion??0,inputs:selected.map(e=>({id:e.id,hash:digest(e)})),memoryVersions:Object.fromEntries(memories.map(m=>[m.id,m.version])),through:Math.max(...selected.map(e=>e.seq)),attempts:0}
-      j.freshLimit=limit
-      c.jobs.push(j);c.lastRunAt=now();c.jobs=c.jobs.filter(j=>now()-j.at<7*DAY).slice(-200)
-      return {jobId:j.id,token,stage:j.stage,expiresAt:j.expiresAt,input:{events:selected.map(evidenceView),memories},budgetBytes:32768}
+      const token=crypto.randomBytes(24).toString('hex'),j={id:uid(),pool,day:today,stage:'extract',at:now(),expiresAt:now()+cfg.learningLeaseSec*1000,tokenHash:digest(token),permissionVersion:s.settings.permissionVersion??0,inputs:selected.map(e=>({id:e.id,hash:digest(e),...(textLimits.has(e.id)?{textLimit:textLimits.get(e.id)}:{}),...(background.has(e.id)?{backgroundOf:background.get(e.id)}:{})})),memoryVersions:Object.fromEntries(memories.map(m=>[m.id,m.version])),through:Math.max(...selected.map(e=>e.seq)),attempts:0}
+      j.freshLimit=freshLimit
+      c.jobs.push(j);c.lastRunAt=now();c.jobs=c.jobs.filter(j=>now()-(j.committedAt??j.at)<7*DAY)
+      return {jobId:j.id,token,stage:j.stage,expiresAt:j.expiresAt,input:{events:jobEvents(s,j),memories},budgetBytes:32768}
     })},
     submitFormation(jobId,token,output,{isolateInvalid=false}={}){return tx(s=>{
       enabled();const j=checkLease(s,jobId,token,'extract',now())
@@ -238,7 +384,7 @@ export function attachCognition(api,{event,account,owner,cfg}){
       const rejectedRelations=[]
       const relations=normalizeRelationProposals(s,j,output.relations??[],{isolateInvalid,rejected:rejectedRelations})
       if(unique(candidates.map(c=>c.key)).length!==candidates.length)throw Error('候选 key 重复')
-      if(Buffer.byteLength(JSON.stringify({events:j.inputs.map(r=>evidenceView(cognitionIndexes(s).byId.get(r.id))),candidates,relations,summary:output.summary??''}))>32768)throw Error('复核输入超过 32KiB，请缩减候选及原文引用')
+      if(Buffer.byteLength(JSON.stringify({events:jobEvents(s,j),candidates,relations,summary:output.summary??''}))>32768)throw Error('复核输入超过 32KiB，请缩减候选及原文引用')
       j.inputCandidates=output.candidates.length;j.candidates=candidates;j.rejectedAtExtract=rejected;j.rejectedRelations=rejectedRelations;j.relations=relations;j.summary=typeof output.summary==='string'?output.summary.slice(0,2000):''
       if(Buffer.byteLength(JSON.stringify(relationReviewInput(s,j)))>32768)throw Error('复核输入超过32KiB，请缩减候选及关联')
       j.stage='review_pending';j.tokenHash=null;j.expiresAt=now()+cfg.learningLeaseSec*1000
@@ -255,14 +401,16 @@ export function attachCognition(api,{event,account,owner,cfg}){
       const j=cognitiveState(s).jobs.find(j=>j.stage==='retry_pending'&&j.retryAt<=now()&&j.expiresAt>now());if(!j)return null
       if(j.permissionVersion!==(s.settings.permissionVersion??0)){j.stage='stale';j.tokenHash=null;return null}
       for(const row of j.inputs){const e=cognitionIndexes(s).byId.get(row.id);if(!e||digest(e)!==row.hash||cognitiveState(s).deletedIds.includes(row.id)){j.stage='stale';return null}}
+      if(!takeAttempt(cognitiveState(s),now()))return null
       const token=crypto.randomBytes(24).toString('hex');j.stage=j.retryStage;j.tokenHash=digest(token);j.expiresAt=now()+cfg.learningLeaseSec*1000
-      const input=j.stage==='review'?relationReviewInput(s,j):{events:j.inputs.map(r=>evidenceView(cognitionIndexes(s).byId.get(r.id))),memories:s.memories.filter(m=>m.active&&j.memoryVersions[m.id]===(m.version??1)).map(memoryForFormation)}
+      const input=j.stage==='review'?relationReviewInput(s,j):{events:jobEvents(s,j),memories:s.memories.filter(m=>m.active&&j.memoryVersions[m.id]===(m.version??1)).map(memoryForFormation)}
       return {jobId:j.id,token,stage:j.stage,expiresAt:j.expiresAt,input,previousDiagnostic:j.lastDiagnostic}
     })},
     claimReview(){return tx(s=>{
       enabled();if(s.settings.paused)return null
       const c=cognitiveState(s),j=c.jobs.find(j=>j.stage==='review_pending'&&j.expiresAt>now());if(!j)return null
       if(j.permissionVersion!==(s.settings.permissionVersion??0)){j.stage='stale';return null}
+      if(!takeAttempt(cognitiveState(s),now()))return null
       const token=crypto.randomBytes(24).toString('hex');j.stage='review';j.tokenHash=digest(token);j.expiresAt=now()+cfg.learningLeaseSec*1000
       return {jobId:j.id,token,stage:'review',expiresAt:j.expiresAt,input:relationReviewInput(s,j)}
     })},
@@ -293,6 +441,7 @@ export function attachCognition(api,{event,account,owner,cfg}){
         }
         let evidence
         try{evidence=candidateEvidence(s,candidate,d)}catch(e){if(!isolateInvalid)throw e;rejected.push({key:candidate.key,reason:e.message});continue}
+        if(candidate.expiresAt<=now()&&Number.isFinite(candidate.expiresAt)){rejected.push({key:candidate.key,reason:'主人给出的时限已过'});continue}
         const {old,explicit,independentKeys,independentDays}=evidence
         if(['preference','expression_policy','commitment'].includes(candidate.type)&&!explicit){c.working.questions.push({id:uid(),text:reason,sourceIds:candidate.sourceIds,at:now(),expiresAt:now()+7*DAY});continue}
         const originIds=unique([...(old?.originEvidenceIds??old?.sourceIds??[]),...candidate.originEvidenceIds])
@@ -332,22 +481,13 @@ export function attachCognition(api,{event,account,owner,cfg}){
       if(Number.isInteger(batchLimit)&&batchLimit>=1&&batchLimit<12&&freshCount>=batchLimit){
         c.extractBatchLimit=batchLimit+1
       }
-      for(const x of j.inputs){const e=s.events.find(ev=>ev.id===x.id);if(e&&learningKinds.has(e.kind))consumed.add(e.seq)}
-      c.consumed=[...consumed].filter(sq=>sq>c.cursor).sort((a,b)=>a-b).slice(-4000)
-      // cursor 只跨过"连续已消费"的区间；遇到第一个没消费的就停住 ✓
-      {
-        const learningSeqs=s.events.filter(e=>learningKinds.has(e.kind)).map(e=>e.seq).sort((a,b)=>a-b)
-        let cur=c.cursor
-        for(const sq of learningSeqs){if(sq<=cur)continue;if(consumed.has(sq))cur=sq;else break}
-        c.cursor=Math.max(c.cursor,cur)
-      }
-      c.consumed=(c.consumed??[]).filter(sq=>sq>c.cursor)
+      consumeEvents(s,c,j.inputs.map(x=>cognitionIndexes(s).byId.get(x.id)).filter(Boolean))
       j.stage='committed';j.tokenHash=null;j.committedAt=now();j.created=created;j.rejected=rejected;delete j.reason;delete j.lastDiagnostic
       j.relationResult={...relationResult,rejected:j.rejectedRelations??[]};j.result={inputCandidates:j.inputCandidates??j.candidates.length,accepted:created.length,rejected:rejected.length,empty:j.candidates.length===0&&!rejected.length};delete j.relations;delete j.candidates;delete j.summary;c.working.revision++
       return {jobId,created,rejected,rejectedRelations:j.rejectedRelations??[],cursor:c.cursor,result:j.result}
     })},
     failFormation(jobId,reason){return tx(s=>{const j=cognitiveState(s).jobs.find(j=>j.id===jobId);if(j&&j.stage!=='committed'){j.stage='failed';j.tokenHash=null;j.reason=String(reason).slice(0,300)}return {status:j?.stage??'missing'}})},
-    learningStatus(){const s=api.read(),c=cognitiveState(s);return {history:c.history??[],enabled:cfg.enabled&&cfg.learningEnabled,archivedUnprocessed:c.archivedUnprocessed??0,extractBatchLimit:c.extractBatchLimit??null,cursor:c.cursor,unprocessed:s.events.filter(e=>e.seq>c.cursor&&learningKinds.has(e.kind)&&!(c.consumed??[]).includes(e.seq)&&!c.deletedIds.includes(e.id)).length,jobs:c.jobs.map(({tokenHash,candidates,inputs,...j})=>({...j,inputCount:inputs.length})),working:c.working,episodes:c.episodes,memoryRevision:s.settings.memoryRevision??0}},
+    learningStatus(){const s=api.read(),c=cognitiveState(s);return {freshness:api.formationFreshness(s),history:c.history??[],enabled:cfg.enabled&&cfg.learningEnabled,archivedUnprocessed:c.archivedUnprocessed??0,extractBatchLimit:c.extractBatchLimit??null,cursor:c.cursor,unprocessed:s.events.filter(e=>e.seq>c.cursor&&learningKinds.has(e.kind)&&!(c.consumed??[]).includes(e.seq)&&!c.deletedIds.includes(e.id)).length,jobs:c.jobs.map(({tokenHash,candidates,inputs,...j})=>({...j,inputCount:inputs.length})),working:c.working,episodes:c.episodes,memoryRevision:s.settings.memoryRevision??0}},
     async captureContext(taskId,query,scene,sessionId,{excludeEventIds=[],sessionRole,migrateFailedLegacy=false}={}){
       if(!Array.isArray(excludeEventIds)||excludeEventIds.length>100||excludeEventIds.some(x=>typeof x!=='string'))throw Error('上下文排除来源无效')
       if(sessionRole==='browse-main'&&scene!=='public-recommendation')throw Error('浏览上下文必须为公开范围')

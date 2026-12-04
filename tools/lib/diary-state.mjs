@@ -69,12 +69,22 @@ export function attachDiary(api,cfg,{event,fullConfig}){
    p.status='attempted';p.at=api.now()
    return e.text
   })},
-  finishDiaryPush(eventId,status){return api.tx(s=>{
+  // P5.6-B：把子进程 exitCode + 脱敏 stderr 留在这里，终结“只剩状态码看不见现场”
+  finishDiaryPush(eventId,status,extra={}){return api.tx(s=>{
    const p=s.settings.diary?.lastPush
    if(p?.eventId===eventId&&['ready','attempted'].includes(p.status)){
     p.status=status;p.at=api.now()
-    if(status==='failed')p.code='DIARY_PUSH_FAILED'
+    if(status==='failed'){
+     p.code='DIARY_PUSH_FAILED'
+     p.detail=extra?.detail??null
+    }
    }
+  })},
+  // P5.6-B：claim 返回空（exit 20）时，只有“从未被 claim 过”才允许重试一次，避免重复私信
+  rearmDiaryPush(eventId){return api.tx(s=>{
+   const p=s.settings.diary?.lastPush
+   if(p?.eventId===eventId&&p.status==='ready'){p.at=api.now();return true}
+   return false
   })},
   claimDiaryJob(){return api.tx(s=>{
    if(!enabled(s))return null

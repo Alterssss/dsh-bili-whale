@@ -1,3 +1,62 @@
+## 1.0.5（2026-12-04）
+
+### RFC、证据边界与公开互动披露
+
+- 合入 PR #97，新增 `docs/motivation-anchored-persona-rfc.md`，明确动机锚定人格的证据边界与人格化约束。
+- `verify-rfc-baseline.mjs` 覆盖 A1（重复召回不篡改独立来源数与既有状态）、A2（明确回复与时间邻近的因果分离）、A3（同情境反证修订）、A4（跨情境共存与召回）、A5（无新材料不推断关系变化）、B3（拒绝动作返回明确拒绝码）、B5（单次含混经历不自动升格为永久规则或覆盖核心人设）。
+- A2 仅在平台明确 `replyTo` 唯一对应有效主动分享时写入 `causedBy`；纯时间邻近只写 `relatedTo`，不继承主动分享的证据源，也不作为独立证实。
+- A3 同情境反证通过 `baseId` / `baseVersion` 做版本化替换、降级，或经有效 contradict 关联置为 disputed；A4 允许不同情境按 `scope.scenes` 与适用条件共存，并分别召回。
+- README 增加公开互动 AI 身份披露提示：建议开启公开评论或动态功能的使用者，在 B 站账号简介显著位置注明「由 AI 辅助运营」，并留存人类维护者联系方式。
+
+### 记忆保鲜、按轮聚合与限期偏好
+
+- 归纳日界统一为北京时间（Asia/Shanghai）零点；同一 formation worker 内拆分 fresh / debt 双选批池，优先最近 24 小时新事件与主人消息，同时按时段保留新鲜额度、推进历史还账；普通主人对话轮次在末尾静默 5 分钟后才进入自动选批，不新增并行 worker。
+- committed 按北京日计入每日有效额度，attempts 单独计数并受滚动 1 小时 24 次上限约束；失败事件独立指数退避，不再让失败重试吞掉有效 committed 名额。
+- `sent` 先归一渠道（`bili-dm` → `dm`），再按同渠道、同 taskId 或与接收事件的 ±10 分钟距离归入主事件背景，保留原始事件 ID 与顺序；超过配对窗口的孤立 `sent` 由存储层按批收束，每 10 分钟最多 12 条，不调用模型、不单独形成记忆。
+- 归档统计区分已消费跳读事件与真实未处理缺口；单游标、按组消费和孤立收束共同保证新事件与历史积压不会被静默跳过。
+- 主人明确提出的短期偏好与约定支持 `explicitDirective=true`、`longTerm=false` 和有界 `expiresAt`，到期后不再参与选片或唤醒；长期规则仍要求 `longTerm=true`，期限必须能由主人逐字引文核对。
+- 记忆上下文默认预算为 6000 个 Unicode 码点，心情与沉默状态等 affect 行同样计入预算；明确记录预算单位与省略项，强制规则超预算时阻断生成，不做静默截断。
+- 设置页「记忆、线程与长期运行管理」新增新鲜度紧凑摘要，展示最近主人消息是否归纳、最新与最老待处理年龄、待处理主事件 / sent 背景、冷存储缺口、今日 committed / attempts、运行阶段、上次成功、最近失败与下次重试；缺少 freshness 字段时降级显示。
+- 新增「立即保鲜」主按钮，通过 `/dsh-bili/api/learning/fresh-now` 单飞触发优先新事件归纳；请求中或 worker 运行中禁用防重，展示成功 / 失败提示。今日额度用尽时返回 `reason=daily-limit`，明确提示已用 / 每日额度与明天自动继续。归档旁注明「冷存储整理，不等于完成归纳」。
+
+### 心情、沉默与作息
+
+- 每轮投递提示词注入当前心情与沉默状态，提供 `eager`、`easy`、`steady`、`lazy`、`frustrated`、`quiet` 六档心境，以及篇幅、口癖与感叹号、表情包、新话题四项表达旋钮；`includesAffect` 防止重复注入，公开场景隐藏私人引文和沉默天数。
+- 默认心情半衰期由 6h 调整为 16h；显式配置继续生效，合法范围为 1–48h。
+- 沉默与连续跳过只产生轻度、有上限的负向波动，单次最多 2 点并受每日负向预算约束；主人拒绝、边界与停止机制保持独立，不转化为情绪惩罚。
+- 夜间计划按状态动态调整 `skipChance`：低心情增加 8 个百分点，沉默期增加 4 个百分点；显式配置为 0 时仍保持 0，调整原因随计划持久化。
+
+### 话题与主会话起草底座
+
+- 话题积压按尝试次数、最后一天到期压力、心情加权优先级及到期时间排序；主人新互动后允许继续选择未尝试素材，原有冷却、配额与边界保持不变。
+- `sent.data` 补齐 `planId`、`topicId`、`requestId` 关联锚点，便于核对计划、话题与请求。
+- 新增主会话起草底座 `createInitiativeSession`，支持预览、确认、防重复提交与持久化恢复；当前尚无调用方，宿主适配器未接线时沿用原后台路径，不代表主会话发送已全面启用。
+
+### 偏好、约定与只读记忆回响
+
+- 激活 `preference` / `commitment` 记忆提取；偏好可参与选片排除或加分，最近最多 5 条有效主人约定注入 browse 唤醒提示，单条截断至 180 字，不自动核销完成状态。
+- 新增 `tools/lib/memory-echo.mjs`，日记与 debrief 通过 `queryMemoryEcho()` 从既有 `contextSnapshot` 的 recall 段获取单向只读记忆回响；最多 3 条、每条 200 字，不写事件、不改状态。
+- `debrief` 新增 `--scene private-reply|public-recommendation`，由调用方选择只读回响场景，缺省仍为 `public-recommendation`；私人场景只在明确选择时启用。
+- `learningKinds` 仍不包含 `diary`，日记不会回灌为长期记忆。
+
+### 草稿、唤醒与推送稳定性
+
+- affect 的 cat-draft edit 阶段 token 预算提高到 8000；编辑输出截断、非法 JSON、`AFFECT_INCOMPLETE` / 超长或字段无效时回退 generate 原文，后续覆盖核对仍然必需，不直接发送未验证草稿。
+- affect claim 的 checkpoint 原子重命名遇 Windows `EPERM` 时进行三次短退避重试（50 / 150 / 400ms）并保留最后一次尝试；事务不重放，持续占用以 `AFFECT_CLAIM_RETRY_EXHAUSTED` 失败。
+- 未触发且未唤醒的 wake 计划增加 10 分钟迟到宽限窗，补投记录 `lateByMs`；skip、未来计划、已触发或已唤醒计划不走宽限。
+- 忙碌与冷却按来源拆分：主人来信、仍在工作与唤醒冷却分别诊断；浏览唤醒后的 8 分钟冷却只约束下一次唤醒，主动分享后的 6 分钟冷却只约束主动分享，主动分享、动态和日记不再被唤醒冷却饿死。
+- 日记推送诊断保留退出码与脱敏后的 stderr 摘要；仅当退出码 20 且推送仍是未 claim 的 ready 状态时重试一次，已 attempted 或结果不明时不盲目重发。
+- `docs/production-profile.json` 新增正式推荐配置基线；`scripts/diff-config.mjs` 只读比较线上配置与基线，支持 `--json`，不写配置、不读取凭据、不输出非基线键。
+
+### 常驻离线回归（24 套）
+
+- 核心与跨版本：`verify-core-smoke.mjs`、`verify-79-81-85.mjs`、`verify-p2-prs.mjs`、`verify-dsh-compat.mjs`。
+- 记忆与证据：`verify-rfc-baseline.mjs`、`verify-formation-freshness.mjs`、`verify-formation-heal.mjs`、`verify-preference-commitment.mjs`、`verify-memory-echo.mjs`。
+- 心情与主动性：`verify-affect-topics.mjs`、`verify-affect-resilience.mjs`、`verify-mood-injection.mjs`、`verify-initiative-session.mjs`、`verify-social-dynamic.mjs`。
+- 调度与日记：`verify-scheduler-resilience.mjs`、`verify-diary-quota.mjs`、`verify-diary-push-diag.mjs`。
+- 设置页与权限：`verify-client-ui.mjs`、`verify-public-comment-gate.mjs`、`verify-p4-workers.mjs`。
+- 兼容与候选 PR：`verify-traffic-lock.mjs`、`verify-at-root.mjs`、`verify-pr-88.mjs`、`verify-pr-87.mjs`。
+
 ## 1.0.4（2026-12-03）
 
 ### 设置页与公开评论硬闸门（#95 / #96）

@@ -125,6 +125,8 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 
 - **自主活动 → 禁止公开评论**：默认不勾选（`life.publicComment=true`）；勾选后写入 `false`，评论 CLI、发送守卫和实际派发都会以 `PUBLIC_COMMENT_DISABLED` 拒绝。若分享方式是公开评论，页面会提示公开评论分享也被一并禁止。
 - **待审核回复**：查看她准备回复别人的草稿，每 30 秒刷新；点「发」批准发送，点「删」拒绝并移除草稿，均走既有待审接口。
+- **记忆新鲜度**：「记忆、线程与长期运行管理」顶部显示最近主人消息归纳状态、最新 / 最老待处理年龄、主事件 / sent 背景积压、今日 committed / attempts、运行阶段与失败重试；旧后端缺少 freshness 字段时显示 `—`。「立即保鲜」单飞优先处理新事件，请求中或 worker 运行中自动禁用；今日额度用尽时明确提示已用 / 每日额度与明天自动继续；「归档」只做冷存储整理，不等于完成归纳。
+- **公开互动披露**：建议开启公开评论或动态功能的使用者，在 B 站账号简介显著位置注明「由 AI 辅助运营」，并留存人类维护者联系方式。
 
 ---
 
@@ -145,6 +147,8 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 ```
 
 **她有不看的权利**：跳过概率可配，跳过也会写日记并说明理由。
+**迟到唤醒**：未触发且未唤醒的 wake 计划可在预定时间后 10 分钟内补投并记录迟到时长；skip、未来或已触发计划不走宽限。
+**冷却分源**：唤醒后的 8 分钟冷却只约束下一次唤醒，主动分享后的 6 分钟冷却只约束主动分享；主人来信和仍在工作单独判断，动态与日记不再被唤醒冷却挡住。
 **时长与条数都有上限**：每次最多 5 条候选、深读 2–3 条、分享有每日额度；撞到平台频率限制会退避并报备。
 
 ---
@@ -160,8 +164,18 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
    └─ 分享欲：值得分享的内容形成"话题"，话题推高分享欲
 ```
 
-- **归纳**：按批次进行，每天有额度；失败自动降批重试，不硬凑
-- **话题**：只有全部来源都是公开材料的话题才可进入"公开分享"投影
+- **双池保鲜**：按北京时间（Asia/Shanghai）零点日界计数，同一 formation worker 内分 fresh / debt 选批池，优先最近 24 小时新事件与主人消息并推进历史还账；普通主人对话轮次在末尾静默 5 分钟后才进入自动选批。committed 占用每日有效额度，attempts 单独计数，失败事件独立退避
+- **按轮聚合**：`sent` 先归一渠道（`bili-dm` → `dm`），再按同渠道、同 taskId 或与接收事件的 ±10 分钟距离作为背景附带，保留原始事件 ID；超过配对窗口的孤立 `sent` 由存储层收束，不调用模型、不单独形成记忆
+- **因果、反证与情境（A2 / A3 / A4）**：平台明确 `replyTo` 才写 `causedBy`，纯时间邻近只写 `relatedTo`；同情境反证按 `baseId` / `baseVersion` 修订或置 disputed，不同情境按 `scope.scenes` 共存并分别召回
+- **上下文预算**：默认 6000 个 Unicode 码点，心情与沉默状态等 affect 行也计入预算；记录省略项，强制规则超预算会阻断生成，不静默截断
+- **心情表达**：每轮投递注入当前心情与沉默状态，以 `eager`、`easy`、`steady`、`lazy`、`frustrated`、`quiet` 六档心境和篇幅、口癖与感叹号、表情包、新话题四项旋钮调整表达；公开场景隐藏私人引文和沉默天数
+- **半衰期与边界**：默认心情半衰期为 16h（可配置 1–48h）；沉默和连续跳过只带来轻度、有上限的负向波动，主人拒绝、边界与停止机制独立，不转化为情绪惩罚
+- **话题与关联锚点**：只有全部来源都是公开材料的话题才可进入"公开分享"投影；积压话题结合尝试次数、到期压力、心情与到期时间排序；`sent.data` 补齐 `planId`、`topicId`、`requestId` 关联锚点
+- **主会话起草底座**：`createInitiativeSession` 支持预览、确认、防重复提交与持久化恢复；本版尚未接线宿主适配器，仍沿用原后台路径，不代表主会话发送已启用
+- **动态跳过**：夜间计划的 `skipChance` 可随低心情或沉默期小幅上调；显式配置为 0 时保持 0，调整原因随计划保存
+- **偏好与主人约定**：明确表达且通过 review 的偏好可参与选片排除或加分；长期规则要求 `longTerm=true`，短期偏好或约定可用 `expiresAt` 限定有效期，到期不再生效；最近最多 5 条有效约定注入 browse 唤醒提示，不自动核销完成状态
+- **主动草稿回退**：cat-draft 的 edit 阶段预算为 8000 tokens；编辑截断、非法 JSON 或字段无效时回退 generate 原文，仍须通过覆盖核对才发送
+- **Windows 写入恢复**：affect claim 的 checkpoint 重命名遇 `EPERM` 时进行三次短退避重试（50 / 150 / 400ms），事务不重放；持续占用会明确报 `AFFECT_CLAIM_RETRY_EXHAUSTED`
 - **覆盖核对**：评论真的讲到了这个话题，才把它结算为已表达；没讲到会退回并延迟
 - **不做的事**：无素材就不发、判断不了就不说、不为了产出硬加分
 
@@ -179,12 +193,14 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 - 由**后台日记工作器**从真实来源生成（公开来源与私人来源分开）
 - 两个 Markdown 是**从已提交日记事件派生的视图**，可随时重建（`life diary-render`）
 - 私人日记取消每日篇数上限，保留 30 分钟冷却与来源防抖；公开日记维持每日 4 篇上限
-- 开启「推送公开日记」后，新的公开日记提交成功会按通知渠道**推送一次**；私人日记永不推送
+- **单向只读记忆回响**：日记与 debrief 通过 `tools/lib/memory-echo.mjs` 从既有记忆的 recall 段读取最多 3 条、每条最多 200 字的材料，不写事件、不改状态；debrief 可用 `--scene private-reply|public-recommendation` 选择回响场景，默认公开。日记仍不进入 `learningKinds`，不会回灌为长期记忆
+- 开启「推送公开日记」后，新的公开日记提交成功会按通知渠道推送；私人日记永不推送。推送诊断保留退出码与脱敏 stderr 摘要，仅在退出码 20 且状态仍是未 claim 的 ready 时补试一次，不对未知结果盲目重发
 
 ```powershell
 node tools/bili.mjs diary show            # 最近的公开日记
 node tools/bili.mjs diary show --private  # 她自己的那本
 node tools/bili.mjs life diary-status     # 开关、文件路径、游标、当日用量
+node tools/bili.mjs debrief <BV> --scene private-reply  # 私人场景的只读记忆回响
 ```
 
 ### 从旧版本升上来（旧的两本手写日记）
@@ -360,6 +376,15 @@ npm ci
 node tools/bili.mjs selftest
 ```
 
+### 正式配置基线（只读对比）
+
+`docs/production-profile.json` 给出正式推荐值。`diff-config.mjs` 只比较基线中列出的键，默认读取 `~/.dsh/bili-whale.config.json`，可用 `BILI_WHALE_CONFIG` 指定其他配置；不写配置、不读取凭据，也不输出非基线键。
+
+```powershell
+node scripts/diff-config.mjs
+node scripts/diff-config.mjs --json
+```
+
 ### 完全离线回归
 
 ```powershell
@@ -377,6 +402,15 @@ node --unhandled-rejections=strict scripts/verify-client-ui.mjs
 node --unhandled-rejections=strict scripts/verify-pr-88.mjs
 node --unhandled-rejections=strict scripts/verify-pr-87.mjs
 node --unhandled-rejections=strict scripts/verify-dsh-compat.mjs
+node --unhandled-rejections=strict scripts/verify-rfc-baseline.mjs
+node --unhandled-rejections=strict scripts/verify-mood-injection.mjs
+node --unhandled-rejections=strict scripts/verify-initiative-session.mjs
+node --unhandled-rejections=strict scripts/verify-preference-commitment.mjs
+node --unhandled-rejections=strict scripts/verify-memory-echo.mjs
+node --unhandled-rejections=strict scripts/verify-formation-freshness.mjs
+node --unhandled-rejections=strict scripts/verify-affect-resilience.mjs
+node --unhandled-rejections=strict scripts/verify-scheduler-resilience.mjs
+node --unhandled-rejections=strict scripts/verify-diary-push-diag.mjs
 ```
 
 这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。
@@ -386,6 +420,8 @@ node --unhandled-rejections=strict scripts/verify-dsh-compat.mjs
 ```powershell
 node --unhandled-rejections=strict scripts/verify-79-81-85.mjs
 ```
+
+以上合计 24 套离线回归。
 
 ### 发版完整性校验
 

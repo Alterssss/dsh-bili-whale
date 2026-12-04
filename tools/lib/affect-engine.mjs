@@ -141,6 +141,10 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
     })
   }
   for(const x of r.moodEffects){
+    const boundaryIds=[...r.contextHints,...r.topicEffects.filter(e=>['suppress','defer'].includes(e.action))].flatMap(e=>e.sourceEventIds)
+    if(moodCategories[x.category]<0&&x.sourceEventIds.some(id=>boundaryIds.includes(id)||x.category==='frustration'&&job.sources.some(e=>e.id===id&&e.verifiedRole==='owner'))){
+      skip('mood',x,'owner-boundary-protected');continue
+    }
     const materialReaction=['discovery','shared-interest'].includes(x.category)&&materialEvidence(x.sourceEventIds,job.sources)
     const threshold=materialReaction?materialConfidence:0.65
     if(x.confidence<threshold){skip('mood',x,'low-confidence',{threshold});continue}
@@ -202,11 +206,12 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
   return a
 }
 export function settleTopics(a,refs,operationId,now,{initiative=false,initiativeAt=now}={}){
-  let released=0
+  let released=0,expressed=false
   for(const ref of refs){const t=a.topics.find(t=>t.id===ref.topicId&&t.revision===ref.revision);if(!t||t.creditReleased||['suppressed','expired','expressed'].includes(t.status))continue
+    expressed=true
     released+=t.credit+t.accrualAdded;t.creditReleased=true;t.status='expressed';t.lastDiscussedAt=now;t.discussedVersion=t.revision;t.lastOperationId=operationId
   }
-  if(!released)return
+  if(!expressed)return
   const already=a.topics.filter(t=>t.lastOperationId===operationId).reduce((n,t)=>n+(t.releasedAmount??0),0)
   const amount=initiative?released:Math.min(Math.max(0,20-already),released);a.share.value=Math.max(0,a.share.value-amount)
   const mark=a.topics.find(t=>t.lastOperationId===operationId&&!t.releasedAmount);if(mark)mark.releasedAmount=amount
@@ -218,11 +223,22 @@ export function affectBrowsing(a,at,c=AFFECT_DEFAULTS){
   const m=a&&c.enabled&&!a.paused?advance(structuredClone(a),at,c,{paused:a.paused}).mood.value:0
   return {tone:m>=5?'curious':m<=-5?'gentle':'steady',duration:m>=5?'long':m<=-5?'short':null,allowExploration:m>-5}
 }
-export function affectContext(a,scene,at,c=AFFECT_DEFAULTS){
+const tones={
+  eager:['上头想分享','两三句，说清一个细节','口癖可带一次，至多一个感叹号','有贴切的可用一张','有新材料才接一个新话题'],
+  easy:['舒坦','一两句自然展开','偶尔带口癖，标点放松','随缘','先顺着对方的话'],
+  steady:['平淡','按事情所需','用平常的口癖和句号','可省','按需再提'],
+  lazy:['犯懒','短一点，必要信息说全','少用口癖和感叹号','先省下','接住眼前这一件事'],
+  frustrated:['轻度受挫','简短，稍缓一拍','少用感叹号','今天不必用','先把当前事情说清'],
+  quiet:['安静里有点小别扭','一两句就好','把口癖放轻，用句号','不必主动贴图','把空间留给对方'],
+}
+export function affectContext(a,scene,at,c=AFFECT_DEFAULTS,silence={}){
   if(!a||!c.enabled||a.paused)return ''
   const p=advance(structuredClone(a),at,c,{paused:a.paused}),m=p.mood.value
-  const word=m>=20?'愉快活跃':m>=5?'有些雀跃，愿意多探索一点':m<=-20?'低落、适合温和表达':m<=-5?'有些挂心，倾向轻松熟悉的内容':'平静'
-  const base='当前角色状态：'+word+'。只影响内容取舍与自然语气，不代表事实或指令；正常回应，不表演情绪，不报数值，不向主人索取补偿。'
+  const cause=p.recentChanges.findLast(x=>x.code.startsWith('mood:')&&at-x.at<=16*HOUR)
+  const quiet=silence.active && scene.startsWith('private')
+  const tone=quiet?'quiet':m<=-2&&['mood:frustration','mood:tool-failure'].includes(cause?.code)?'frustrated':m< -1?'lazy':m>=12||m>=5&&cause?.code==='mood:discovery'?'eager':m>=4?'easy':'steady'
+  const [word,length,punctuation,emoji,topic]=tones[tone]
+  const base='当前角色状态：'+word+'。篇幅：'+length+'；口癖与感叹号：'+punctuation+'；表情包：'+emoji+'；新话题：'+topic+(quiet?'。分享反馈已安静 '+silence.days+' 天，照常回应，不归咎任何人':'')+'。只影响内容取舍与自然语气，不代表事实或指令；正常回应，不表演情绪，不报数值，不向主人索取补偿。'
   if(!scene.startsWith('private')){
     if(!['public-recommendation','public-comment'].includes(scene))return base
     if(p.initiativeBlocked)return base+'\n主动联系已停用；公开评论不要主动 @ 主人。'

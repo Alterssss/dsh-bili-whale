@@ -5,7 +5,7 @@ export const LIFE_DEFAULTS = {
   dynamicMemory:DYNAMIC_DEFAULTS,
   enabled: true, paused: false, draftMode: 'cat-draft', requireDraft: false,
   threadReplies: 4, threadDaily: 8, cooldownMinutes: 60, duplicateHours: 24,
-  memoryChars: 5000, recentEvents: 20, retentionDays: 30, maxEvents: 1200,
+  memoryChars: 6000, recentEvents: 20, retentionDays: 30, maxEvents: 1200,
   autonomy: false, autonomyDaily: 1, autonomyMinutes: 5, autonomyReads: 4, autonomyDelayMinutes: 10,
   learnFromLikes: false,
   learningEnabled:true, formationWakeIntervalSec:21600, learningIntervalSec:300, learningLeaseSec:600, learningDailyJobs:24, learningMaxMemories:1000,

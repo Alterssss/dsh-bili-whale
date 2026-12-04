@@ -1,3 +1,7 @@
+import {diagnose} from './diagnostics.mjs'
+import {config} from './config.mjs'
+import {lifeStore} from './life-runtime.mjs'
+import {shareSilence} from './affect-state.mjs'
 // All comparisons use absolute local-calendar timestamps, including midnight/DST.
 export {localDay as dayOf} from './local-date.mjs'
 import {localDay as dayOf} from './local-date.mjs'
@@ -77,7 +81,7 @@ export function isPending(state, now = Date.now()) {
   return state?.schema === 2 && ['wake', 'skip'].includes(state.action) && !state.fired && !state.woke &&
     Number.isFinite(state.atMs) && Number.isFinite(state.endsAt) && state.endsAt > now
 }
-export function makePlan(cfg, state = {}, now = Date.now(), random = Math.random) {
+export function makePlan(cfg, state = {}, now = Date.now(), random = Math.random, feeling) {
   // Persist both the random decision and its time, even after midnight.
   if (isPending(state, now)) return state
   const history = historyOf(state, now)
@@ -116,13 +120,26 @@ export function makePlan(cfg, state = {}, now = Date.now(), random = Math.random
   const from = picked.earliest
   const atMs = from + Math.floor(random() * Math.max(1, w.endsAt - from))
   const atDate = new Date(atMs), at = atDate.getHours() * 60 + atDate.getMinutes()
-  const skip = random() < Math.min(1, Math.max(0, Number(cfg.skipChance ?? 0.3)))
+  const base=Math.min(1,Math.max(0,Number(cfg.skipChance??0.3)))
+  if(base>0 && feeling===undefined){
+    const full=config({fresh:true})
+    if(full.self?.mid && full.owner?.mid){
+      try{
+        const status=lifeStore(full).affectStatus()
+        if(status.enabled && !status.paused)feeling={mood:status.mood,quiet:shareSilence(full,now).active}
+      }catch(error){diagnose('night-mood-unavailable',error)}
+    }
+  }
+  const low=feeling?.mood<=-2, quiet=feeling?.quiet===true
+  const effectiveSkipChance=base===0?0:Math.min(1,base+(low?0.08:0)+(quiet?0.04:0))
+  const skip=random()<effectiveSkipChance
+  const reason=low?'今天兴致有点低，想歇一轮':quiet?'今天想安静一会儿，先不刷视频':'本轮想歇一歇，跳过看视频'
   return { ...history, action: skip ? 'skip' : 'wake', fired: false, atMs, at,
     atText: `${dayOf(atMs)} ${String(atDate.getHours()).padStart(2, '0')}:${String(atDate.getMinutes()).padStart(2, '0')}`,
     window: w.label, windowKey: w.key, startsAt: w.startsAt, endsAt: w.endsAt,
     withinWindow: `${w.label} 第 ${(history.usedCount[w.key] ?? 0) + 1}/${w.wakes} 次`,
     maxVideos: cfg.maxVideos ?? 5, createdAt: new Date(now).toISOString(),
-    ...(skip ? { reason: '本次计划跳过看视频，仍写日记' } : { roll: 'watch' }) }
+    effectiveSkipChance, ...(skip ? { reason } : { roll: 'watch' }) }
 }
 export function completePlan(state, now = Date.now()) {
   if (state.fired) return state
