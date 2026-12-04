@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PR #97 A1/A5/B3/B5：纯离线现状基线，不证明模型语义或因果关系。
+// PR #97 A1/A2/A3/A4/A5/B3/B5：纯离线现状基线，不证明模型语义或因果关系。
 // 所有状态与配置均使用临时 HOME；任何网络访问都会使本脚本失败。
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -111,6 +111,87 @@ try {
     console.log('PASS A5: empty input stays idle and unsupported inference is rejected')
   }
 
+  // A2：平台明确 replyTo 才能写 causedBy；单纯时间邻近只保留 relatedTo，证据源不合并。
+  {
+    const life=makeStore('a2',full)
+    await life.tx(s=>{
+      const seq=(s.cognition.seq??0)+1;s.cognition.seq=seq
+      s.events.push({id:'a2-initiative',seq,kind:'sent',at,origin:'tool',text:'主动分享一条视频',channel:'dm',target:full.owner.mid,
+        phase:'apiAccepted',receipt:'a2-receipt',originEvidenceIds:['a2-initiative'],
+        data:{initiative:true,planId:'a2-plan',topicId:'a2-topic'}})
+    })
+    const nearby=await life.ingestOwnerMessage({messageId:'a2-nearby',actor:full.owner.mid,text:'时间接近，但这是主人独立发起的新话题。'})
+    assert.equal(nearby.relatedTo,'a2-initiative')
+    assert.equal(nearby.causedBy,undefined)
+    assert.equal(nearby.replyTo,null)
+    assert.deepEqual(nearby.originEvidenceIds,[nearby.id])
+    const quoted=await life.ingestOwnerMessage({messageId:'a2-quoted',actor:full.owner.mid,text:'平台明确回复了刚才的主动分享。',replyTo:'a2-receipt'})
+    assert.equal(quoted.causedBy,'a2-initiative')
+    assert.equal(quoted.relatedTo,undefined)
+    assert.equal(quoted.replyTo,'a2-initiative')
+    const job=await life.planFormation({force:true})
+    assert.ok(job)
+    await life.submitFormation(job.jobId,job.token,{candidates:[{
+      key:'a2-independent-turn',subject:'owner',type:'fact',text:nearby.text,
+      sourceIds:[nearby.id],quotes:[{eventId:nearby.id,text:nearby.text}],
+      scope:{scenes:['private-reply']},visibility:'private',epistemic:'inferred',
+    }],relations:[],summary:'A2 时间邻近不继承主动分享证据源'})
+    const review=await life.claimReview()
+    const committed=await life.commitFormation(review.jobId,review.token,{
+      decisions:[{key:'a2-independent-turn',action:'accept',reason:'仅记录主人独立消息，不计作主动分享的独立证实'}],relationDecisions:[],
+    })
+    const memory=life.read().memories.find(m=>m.id===committed.created[0])
+    assert.equal(memory.independentEvidence,1)
+    assert.deepEqual(memory.independentEvidenceKeys,[nearby.id])
+    assert.deepEqual(memory.originEvidenceIds,[nearby.id])
+    assert.equal(memory.originEvidenceIds.includes('a2-initiative'),false)
+    console.log('PASS A2: explicit replyTo is causal; temporal proximity stays related without inherited evidence')
+  }
+
+  // A3 / A4：同情境反证按版本替换；不同情境记忆共存且按 scope.scenes 召回。
+  {
+    const life=makeStore('a3-a4',full)
+    const commit=async candidates=>{
+      const job=await life.planFormation({force:true});assert.ok(job)
+      await life.submitFormation(job.jobId,job.token,{candidates,relations:[],summary:'A3/A4 离线修订与分情境召回'})
+      const review=await life.claimReview()
+      return life.commitFormation(review.jobId,review.token,{
+        decisions:candidates.map(c=>({key:c.key,action:'accept',reason:'逐字核对来源、适用范围和版本'})),relationDecisions:[],
+      })
+    }
+    const fact=(key,event,textValue,scene,extra={})=>({key,subject:'owner',type:'fact',text:textValue,
+      sourceIds:[event.id],quotes:[{eventId:event.id,text:textValue}],scope:{scenes:[scene]},visibility:'private',epistemic:'inferred',...extra})
+    const first=await life.ingestOwnerMessage({messageId:'a3-first',actor:full.owner.mid,text:'工作日作息：以前常常晚睡。'})
+    await commit([fact('a3-first',first,first.text,'private-reply')])
+    const base=life.read().memories.find(m=>m.text===first.text)
+    assert.ok(base)
+    const correction=await life.ingestOwnerMessage({messageId:'a3-correction',actor:full.owner.mid,text:'工作日作息：现在已经改为早睡。'})
+    const weekend=await life.ingestOwnerMessage({messageId:'a4-weekend',actor:full.owner.mid,text:'周末作息：仍然可以晚睡。'})
+    await commit([
+      fact('a3-correction',correction,correction.text,'private-reply',{baseId:base.id,baseVersion:base.version,counterEvidenceIds:[correction.id]}),
+      fact('a4-weekend',weekend,weekend.text,'private-recommendation'),
+    ])
+    const live=life.read().memories.filter(m=>m.active)
+    assert.equal(live.length,2)
+    const revised=live.find(m=>m.id===base.id)
+    assert.equal(revised.version,2)
+    assert.equal(revised.text,correction.text)
+    assert.deepEqual(revised.counterEvidenceIds,[correction.id])
+    assert.equal(live.some(m=>m.text===first.text),false)
+
+    const recall=async(scene,task)=>{
+      const snapshot=await life.captureContext(task,'作息',scene,task+'-session')
+      return snapshot.segments.filter(x=>x.kind==='recall').map(x=>JSON.parse(x.text))
+    }
+    const privateReply=await recall('private-reply','a3-revised-recall')
+    assert.ok(privateReply.some(m=>m.id===base.id&&m.version===2&&m.text===correction.text))
+    assert.equal(privateReply.some(m=>m.text===first.text||m.text===weekend.text),false)
+    const privateRecommendation=await recall('private-recommendation','a4-scoped-recall')
+    assert.ok(privateRecommendation.some(m=>m.text===weekend.text))
+    assert.equal(privateRecommendation.some(m=>m.id===base.id||m.text===first.text),false)
+    console.log('PASS A3/A4: versioned same-scene correction and scene-scoped coexistence/recall')
+  }
+
   // B3：开关与访问权限拒绝必须显式失败，不能产生 pending、sent 或成功回执。
   {
     await assert.rejects(guardSend({
@@ -214,7 +295,7 @@ try {
   }
 
   assert.equal(networkCalls,0,'离线基线访问了网络')
-  console.log('RFC BASELINE PASS: A1/A5/B3/B5; network forbidden; temporary HOME='+home)
+  console.log('RFC BASELINE PASS: A1/A2/A3/A4/A5/B3/B5; network forbidden; temporary HOME='+home)
 } finally {
   fs.rmSync(home,{recursive:true,force:true})
 }
