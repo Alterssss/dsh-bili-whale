@@ -1,3 +1,4 @@
+import { atomicWriteJson } from './life-persistence.mjs'
 import { resolveHome } from './home.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -17,8 +18,7 @@ export function readAI(bvid, suffix) {
   try { const x=JSON.parse(fs.readFileSync(file(bvid,suffix),'utf8')); return x.at <= Date.now() && Date.now()-x.at<TTL ? x : null } catch { return null }
 }
 export function writeAI(bvid,suffix,value) {
-  const dest=file(bvid,suffix), tmp=dest+'.'+crypto.randomUUID()+'.tmp'
-  fs.writeFileSync(tmp,JSON.stringify(value));fs.renameSync(tmp,dest)
+  atomicWriteJson(file(bvid,suffix), value)
 }
 export function cacheComments(bvid,oid,sort,items) {
   writeAI(bvid,'comments-'+sort,{at:Date.now(),oid:String(oid),items})

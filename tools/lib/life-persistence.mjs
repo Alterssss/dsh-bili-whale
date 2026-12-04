@@ -13,18 +13,25 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-export function renameWithRetry(from, to) {
+function retryFile(operation, { retry = true } = {}) {
   let delay = 20
   for (let attempt = 0; ; attempt += 1) {
     try {
-      fs.renameSync(from, to)
-      return
+      return operation()
     } catch (error) {
-      if (!RENAME_RETRY_CODES.has(error.code) || attempt >= RENAME_ATTEMPTS - 1) throw error
+      if (!retry || !RENAME_RETRY_CODES.has(error.code) || attempt >= RENAME_ATTEMPTS - 1) throw error
       sleepSync(delay)
       delay = Math.min(300, delay * 2)
     }
   }
+}
+
+export function renameWithRetry(from, to, opts) {
+  return retryFile(() => fs.renameSync(from, to), opts)
+}
+
+export function readTextWithRetry(file, opts) {
+  return retryFile(() => fs.readFileSync(file, 'utf8'), opts)
 }
 
 export function initialLifeState() {
@@ -44,21 +51,24 @@ export function initialLifeState() {
   }
 }
 
-export function atomicWriteJson(file, value, { retry = true } = {}) {
+export function atomicWriteJson(file, value, opts) {
+  atomicWriteText(file, JSON.stringify(value) + '\n', opts)
+}
+
+export function atomicWriteText(file, text, opts) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.' + id() + '.tmp'
   try {
     const fd = fs.openSync(tmp, 'w', 0o600)
     try {
-      fs.writeFileSync(fd, JSON.stringify(value) + '\n')
+      fs.writeFileSync(fd, text)
       fs.fsyncSync(fd)
     } finally {
       fs.closeSync(fd)
     }
-    if (retry) renameWithRetry(tmp, file)
-    else fs.renameSync(tmp, file)
+    renameWithRetry(tmp, file, opts)
   } finally {
-    fs.rmSync(tmp, { force: true })
+    retryFile(() => fs.rmSync(tmp, { force: true }), opts)
   }
 }
 
