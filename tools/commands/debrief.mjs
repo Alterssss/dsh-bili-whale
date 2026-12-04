@@ -39,6 +39,7 @@ import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.e
 import { buildDebriefReport, parseFrameOutput } from '../local/report/debrief-data.mjs'
 import { render as renderDefault } from '../local/report/debrief-default.mjs'
 import { loadProfile, checkRequired } from '../local/report/profile.mjs'
+import { queryMemoryEcho } from '../lib/memory-echo.mjs'
 
 
 const argv = process.argv.slice(2)
@@ -301,7 +302,11 @@ const lines=opt.json?[]:await renderReport(report)
 const materialHeader=[d.title,String(d.desc??'').slice(0,8000)].filter(Boolean).join('\n')
 const evidence=await lifeStore().record('video-read',{target:bvid,origin:'video',text:[materialHeader,...subtitlePages.flatMap(page=>['[P'+page.page+']',...page.body.map(l=>'['+fmt(l.from)+'] '+l.content)])].filter(Boolean).join('\n'),data:{aid:String(aid),tid:d.tid??null,tname:String(d.tname??''),title:d.title,author:String(d.owner?.mid??''),authorName:d.owner?.name,subtitle:subtitlePages.length>0,subtitleOffset:materialHeader.length+(materialHeader?1:0),subtitlePages:subtitlePages.map(page=>page.page),framesPrepared:!!framesData.sheet,readByModel:false}})
 report.evidenceId=evidence.id
+// v1.0.5：深读收尾按视频标题/UP 只读查记忆，取 1–3 条做跨时间回响（不写事件、不改状态）。
+const echo=queryMemoryEcho(lifeStore(),String(d.title??'')+' '+String(d.owner?.name??''),'public-recommendation')
+report.memoryEcho=echo
 if(!opt.json){for(const line of lines)console.log(line);for(const warning of reportWarnings)console.log(warning);console.log('来源事件 ID: '+evidence.id+'；已读取文字素材，图片是否看过需自行确认。')}
+if(!opt.json&&echo.length){console.log('');console.log('【历史回响】以前记过相关的（只读，不要求复述）：');for(const m of echo)console.log('  - ['+m.type+'] '+m.text)}
 
 if(!opt.json)try{
   const style=styleContext(lifeStore(),{scene:'public-comment',sourceIds:[evidence.id],video:bvid})
