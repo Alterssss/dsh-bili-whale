@@ -1,7 +1,24 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {diagnose} from './diagnostics.mjs'
+import {HOME} from './paths.mjs'
+import {latestFeedback} from './dm-feedback.mjs'
 import crypto from 'node:crypto'
 import {chatOpportunity,followupTurn,followupAttemptsToday,opportunityChatConfig} from './chat-opportunity.mjs'
 import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics,topicKind,repairAffectTopics} from './affect-engine.mjs'
 import {inWindow} from './night-plan.mjs'
+// Match quota.silence(): valid owner feedback, otherwise the first recorded share.
+export function shareSilence(full={},at=Date.now(),home=HOME){
+  const ledger=name=>{
+    try{return JSON.parse(fs.readFileSync(path.join(home,'.bili-ai',name),'utf8'))}
+    catch(e){if(e.code!=='ENOENT')diagnose('affect-silence-read',e);return {}}
+  }
+  const last=latestFeedback(ledger('feedback.json')?.last,full.owner?.mid,home,at)
+  const shares=last?null:ledger('quota.json')?.log
+  const base=Date.parse(last??(Array.isArray(shares)?shares.find(x=>x?.share)?.at:null))
+  const days=Number.isFinite(base)?Math.max(0,Math.floor((at-base)/DAY)):0
+  return {days,active:Number.isFinite(base)&&days>=Number(full.share?.silentAfterDays??3),base}
+}
 const uid=()=>crypto.randomUUID()
 const enabled=(s,c)=>c.enabled&&c.affect.enabled&&!c.paused&&!s.settings.paused
 const version=s=>s.settings.permissionVersion??0
@@ -59,12 +76,22 @@ export function syncAffect(s,now,c){
     if(!a.initiativeBlocked&&/^(?:请)?(?:别|不要|停止)(?:再)?主动(?:给我)?(?:发消息|发信息|联系我|发)[。！!\s]*$/.test(e.text.trim())){a.initiativeBlocked=true;a.policyVersion++;note(a,now,'owner-stop-initiative',{sourceEventIds:[e.id]})}
   }
   for(const e of s.events.filter(e=>e.seq>a.cursor).sort((x,y)=>x.seq-y.seq)){
-    if(!paused&&['send-rejected','session-delivery-failed','wake-delivery-failed'].includes(e.kind)&&['tool','scheduler'].includes(e.origin)){
+    if(!paused&&['send-rejected','session-delivery-failed','wake-delivery-failed','wake-delivery-forced-release'].includes(e.kind)&&['tool','scheduler'].includes(e.origin)){
       const key=hash([e.kind,e.target]);a.failureCooldowns??=[]
       if(!a.failureCooldowns.some(x=>x.key===key&&now-x.at<1800000)){
         advance(a,now,c.affect);const d=Math.min(3,30-a.daily.negativeMood);a.mood.value=Math.max(-100,a.mood.value-d);a.daily.negativeMood+=d
         a.failureCooldowns=[...a.failureCooldowns.filter(x=>now-x.at<1800000),{key,at:now}].slice(-64);note(a,now,'mood:tool-failure',{delta:-d,sourceEventIds:[e.id]})
       }
+    }
+    if(!paused && e.kind==='wake-delivery-accepted' && e.origin==='scheduler'){
+      const skipped=e.target.endsWith(':skip')
+      if(skipped && a.lastWakeSkipped){
+        advance(a,now,c.affect)
+        const delta=Math.max(0,Math.min(2,30-a.daily.negativeMood,a.mood.value+100))
+        a.mood.value-=delta;a.daily.negativeMood+=delta
+        note(a,now,'mood:rest',{delta:-delta,sourceEventIds:[e.id]})
+      }
+      a.lastWakeSkipped=skipped
     }
     const source=paused?null:sourceView(e)
     if(!source){a.cursor=e.seq;continue}
@@ -114,8 +141,10 @@ function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:cha
       if(a.lastAttemptAt&&at-a.lastAttemptAt<c.affect.initiativeGapMinutes*60000)return 'cooldown'
       if(a.daily.attempts>=Math.min(c.affect.initiativeDailyMax,opportunity?chat.dailyMax:c.affect.initiativeDailyMax))return 'daily-max'
     }
+    if(a.pendingInitiative?.sessionDraft?.status==='submitted')return 'session-unconfirmed'
     if(a.pendingInitiative&&['generating','ready','dispatching','uncertain'].includes(a.pendingInitiative.status))return 'pending'
-    if(!opportunity&&(!a.share.armed||a.share.value<c.affect.trigger))return 'below-threshold'
+    const backlogReady=!a.share.armed&&a.lastOwnerAt>a.share.lastInitiativeAt&&a.topics.some(t=>selectable(t,at)&&!t.attempts)
+    if(!opportunity&&(!(a.share.armed||backlogReady)||a.share.value<c.affect.trigger))return 'below-threshold'
     if(!followup&&!a.topics.some(t=>selectable(t,at)))return 'no-topic'
   }
   if(Object.values(s.pending).some(x=>x.channel==='dm'&&String(x.target)===String(full.owner.mid)&&(!dispatch||x.affectPlanId!==p?.id)))return 'pending-send'
@@ -132,7 +161,7 @@ export function affectSendCheck(s,request,c,full,at){
 export function bindAffectSend(s,p,at){
   if(p.dmAttachmentOf||p.dmImageOnly)return
   const a=s.affect;if(!a||a.paused)return
-  if(p.affectPlanId){const plan=a.pendingInitiative;plan.operationId=p.operationId;return}
+  if(p.affectPlanId){const plan=a.pendingInitiative;plan.operationId=p.operationId;p.affectTopicId=plan.topicId??null;p.affectRequestId=plan.requestId;return}
   if(p.channel==='comment'&&p.scene==='public-comment'&&p.share){
     const bv=String(p.video??p.target??'');p.affectTopicRefs=publicTopics(a,at).filter(t=>t.sources.some(e=>e.target===bv)).slice(0,3).map(t=>({topicId:t.id,revision:t.revision}));p.affectPublicShare=true;return
   }
@@ -156,15 +185,26 @@ export function affectSettled(s,p,event,at,c){
   if(!refs.length)return
   for(const r of refs){const t=a.topics.find(t=>t.id===r.topicId);t.status='needs-reconcile';t.lastOperationId=p.operationId;t.lastReceipt=event.receipt;t.lastSentEventId=event.id;t.lastDiscussedAt=at;t.reconcile={refs:[r],text:event.text,hash:event.hash,eventId:event.id,operationId:p.operationId,at,attempt:0,initiative:true,visibility:'public'}}
 }
-export function attachAffect(api,cfg){
+export function attachAffect(api,cfg,fullConfig){
   const {tx,read,now}=api,c=cfg.affect
   const projected=()=>{const s=read();ensureAffect(s,now());advance(s.affect,now(),c,{paused:!enabled(s,cfg)});return s}
   Object.assign(api,{
-    affectContext(scene){return affectContext(read().affect,scene,now(),c)},
-    affectStatus(){const a=projected().affect;return {enabled:c.enabled,mood:Math.round(a.mood.value*10)/10,share:Math.round(a.share.value*10)/10,armed:a.share.armed,trigger:c.trigger,openTopics:a.topics.filter(t=>selectable(t,now())).length,publicTopics:publicTopics(a,now()).length,coveragePending:a.topics.filter(t=>t.status==='needs-reconcile').length,topics:a.topics.filter(activeTopic).length,queued:a.jobs.length,backlog:!!a.backlog,archivedUnprocessed:a.archivedUnprocessed??0,initiativeBlocked:a.initiativeBlocked,paused:a.paused,daily:{...a.daily,followupAttempts:followupAttemptsToday(a,now()),topicShareAdded:a.daily.shareAdded-a.daily.timeShareAdded},lastReason:a.recentChanges.at(-1)?.code??null,plan:a.pendingInitiative?{id:a.pendingInitiative.id,status:a.pendingInitiative.status}:null}},
+    affectContext(scene,full){const s=read()
+      if(!enabled(s,cfg))return ''
+      const quiet=shareSilence(full??(typeof fullConfig==='function'?fullConfig():fullConfig)??{},now())
+      return affectContext(s.affect??initialAffect(now()),scene,now(),c,quiet)
+    },
+    affectStatus(){const a=projected().affect;return {enabled:c.enabled,mood:Math.round(a.mood.value*10)/10,share:Math.round(a.share.value*10)/10,armed:a.share.armed,trigger:c.trigger,openTopics:a.topics.filter(t=>selectable(t,now())).length,publicTopics:publicTopics(a,now()).length,coveragePending:a.topics.filter(t=>t.status==='needs-reconcile').length,topics:a.topics.filter(activeTopic).length,queued:a.jobs.length,backlog:!!a.backlog,archivedUnprocessed:a.archivedUnprocessed??0,initiativeBlocked:a.initiativeBlocked,paused:a.paused,daily:{...a.daily,followupAttempts:followupAttemptsToday(a,now()),topicShareAdded:a.daily.shareAdded-a.daily.timeShareAdded},lastReason:a.recentChanges.at(-1)?.code??null,plan:a.pendingInitiative?{id:a.pendingInitiative.id,status:a.pendingInitiative.status,...(a.pendingInitiative.sessionDraft?{requestId:a.pendingInitiative.requestId,sessionStatus:a.pendingInitiative.sessionDraft.status}:{})}:null}},
     affectExplain(){const s=projected(),a=s.affect;const recentVideos=s.events.filter(e=>e.kind==='video-read'&&e.origin==='video').slice(-12).map(e=>({id:e.id,at:e.at,seq:e.seq,subtitle:e.data?.subtitle===true,textCharacters:e.text?.length??0,materialKind:videoMaterial(e)?.kind??null}));return {status:api.affectStatus(),recentVideos,cursor:a.cursor,lastAnalysisAt:a.lastAnalysisAt,changes:a.recentChanges.slice(-20),topics:a.topics.filter(activeTopic).map(t=>({id:t.id,summary:t.summary,reasonToShare:t.reasonToShare,status:t.status,kind:topicKind(t)}))}},
-    claimAffectJob(){return tx(s=>{
+    claimAffectJob(){const full=typeof fullConfig==='function'?fullConfig():fullConfig
+      const quiet=full?.owner?.mid?shareSilence(full,now()):null
+      return tx(s=>{
       const a=s.affect;if(!enabled(s,cfg))return null;advance(a,now(),c)
+      if(quiet?.active&&quiet.base>=a.lastOwnerAt&&a.quietSince!==quiet.base){
+        const delta=Math.max(0,Math.min(2,30-a.daily.negativeMood,a.mood.value+100))
+        a.quietSince=quiet.base;a.mood.value-=delta;a.daily.negativeMood+=delta
+        note(a,now(),'mood:quiet',{delta:-delta})
+      }
       if(a.jobs.some(j=>j.status==='running'&&j.expiresAt>now()))return null
       for(const j of a.jobs)if(j.status==='running'&&j.expiresAt<=now()){j.status=j.attempt<2?'queued':'failed';j.notBefore=now()+120000;note(a,now(),'analysis-lease-expired')}
       a.jobs=a.jobs.filter(j=>j.status!=='failed')
@@ -235,14 +275,16 @@ export function attachAffect(api,cfg){
       return {eligible:!reason,reason,mode:'scheduled-browse-comment',privateChat:{eligible:!chatReason,reason:chatReason,kind:opportunity?.kind??null},status:api.affectStatus()}}const reason=planCheck(s,cfg,full,now(),null);return {eligible:!reason&&!env.busy&&!env.networkPaused,reason:reason??(env.busy?'busy':env.networkPaused?'network':null),status:api.affectStatus()}},
     claimAffectInitiative(full,env={}){return tx(s=>{
       const a=s.affect;advance(a,now(),c,{paused:!enabled(s,cfg)})
-      if(a.pendingInitiative&&!a.pendingInitiative.operationId&&a.pendingInitiative.expiresAt<=now())a.pendingInitiative.status='expired'
-      if(env.busy||env.networkPaused)return null
+      if(a.pendingInitiative&&!a.pendingInitiative.operationId&&a.pendingInitiative.sessionDraft?.status!=='submitted'&&['generating','ready'].includes(a.pendingInitiative.status)&&a.pendingInitiative.expiresAt<=now())a.pendingInitiative.status='expired'
+      if(a.pendingInitiative?.sessionDraft?.status==='submitted'||env.busy||env.networkPaused)return null
       const at=now(),opportunity=chatOpportunity(s,full,at)
       const reason=planCheck(s,cfg,full,at,null,{opportunity});if(reason)return null
       const topics=a.topics.filter(t=>selectable(t,now()))
       const weight=t=>t.priority*(a.mood.value>=5&&['shared-interest','touching-experience','new-understanding'].includes(t.category)||a.mood.value<=-5&&t.category==='touching-experience'?1.15:1)
       const turn=opportunity?.kind==='followup'?followupTurn(s,full):null
-      const t=turn?null:topics.sort((x,y)=>weight(y)-weight(x))[0]
+      const t=turn?null:topics.sort((x,y)=>(x.attempts??0)-(y.attempts??0)
+        || Number(y.expiresAt-at<DAY)-Number(x.expiresAt-at<DAY)
+        || weight(y)-weight(x)||x.expiresAt-y.expiresAt)[0]
       if(!turn&&!t)return null
       const subject=turn?{turn:{ownerId:turn.owner.id,replyId:turn.reply.id},sourceEventIds:[turn.owner.id,turn.reply.id]}:{topicId:t.id,revision:t.revision,sourceEventIds:t.sourceEventIds}
       const p={id:uid(),...subject,status:'generating',createdAt:now(),expiresAt:turn?Math.min(at+180000,turn.reply.at+5*60000+1):at+180000,permission:version(s),policyVersion:a.policyVersion,ownerAt:a.lastOwnerAt,configHash:signature(cfg),requestId:'affect:'+uid()}
@@ -255,6 +297,29 @@ export function attachAffect(api,cfg){
       if(turn)return {...structuredClone(p),conversation:{owner:turn.owner.text.slice(-1500),reply:turn.reply.text.slice(-1500)},context:''}
       a.daily.attempts++;a.lastAttemptAt=at;t.attempts++;return {...structuredClone(p),topic:structuredClone(t),context:snapshot.text}
     })},
+    beginAffectSession(plan,full,allowSend=false){return tx(s=>{
+      const p=s.affect.pendingInitiative
+      if(!p||p.id!==plan.id||p.requestId!==plan.requestId||p.sessionDraft||planCheck(s,cfg,full,now(),p))fail('AFFECT_PLAN_STALE')
+      p.sessionDraft={status:'submitted',at:now(),allowSend:allowSend===true}
+    })},
+    // Only the trusted host adapter may resolve an outstanding request. An abandoned result never sends.
+    resolveAffectSession(id,requestId,result,full){return tx(s=>{
+      const p=s.affect.pendingInitiative
+      if(p?.id!==id||p.requestId!==requestId||p.sessionDraft?.status!=='submitted')return false
+      const valid=result?.action==='skip'||result?.action==='send'&&typeof result.text==='string'&&result.text.trim()&&result.text.length<=300
+      const stale=planCheck(s,cfg,full,now(),p)
+      if(!valid||stale){p.sessionDraft.status='closed';p.status='cancelled';return false}
+      p.sessionDraft={...p.sessionDraft,status:'received',at:now(),action:result.action,...(result.action==='send'?{text:result.text}:{})}
+      return true
+    })},
+    takeAffectSessionResult(full,env={},expectedId){return tx(s=>{
+      const p=s.affect.pendingInitiative
+      if(p?.sessionDraft?.status!=='received'||expectedId&&p.id!==expectedId||p.operationId||env.busy||env.networkPaused)return null
+      if(planCheck(s,cfg,full,now(),p)){p.sessionDraft.status='closed';p.status='cancelled';return null}
+      p.sessionDraft.status='processing'
+      const result={action:p.sessionDraft.action,...(p.sessionDraft.text?{text:p.sessionDraft.text}:{})}
+      return {plan:{...structuredClone(p),topic:structuredClone(s.affect.topics.find(t=>t.id===p.topicId))},result}
+    })},
     readyAffectPlan(id,draftId,text,coverage,full){return tx(s=>{
       const a=s.affect,p=a.pendingInitiative;if(!p||p.id!==id)fail('AFFECT_PLAN_STALE')
       const reason=planCheck(s,cfg,full,now(),p);if(reason)fail('AFFECT_PLAN_STALE')
@@ -263,8 +328,9 @@ export function attachAffect(api,cfg){
       p.status='ready';p.draftId=draftId;p.textHash=hash(text);p.covered=true;return {id,draftId}
     })},
     finishAffectPlan(id,outcome){return tx(s=>{const a=s.affect,p=a.pendingInitiative;if(!p||p.id!==id||['sent','failed'].includes(p.status))return
+      if(p.sessionDraft?.status==='submitted'){p.status='uncertain';return}
       if(p.operationId){p.status='uncertain';return} // a prepared/dispatching write must never be automatically retried
-      p.status=outcome==='skip'?'skipped':'failed';const t=a.topics.find(t=>t.id===p.topicId)
+      p.status=outcome==='preview'?'preview':outcome==='skip'?'skipped':'failed';const t=a.topics.find(t=>t.id===p.topicId)
       const d=s.drafts.find(d=>d.id===p.draftId);if(d&&['editing','pending'].includes(d.status))d.status='discarded'
       if(outcome==='skip'&&t){t.status='deferred';t.deferUntil=now()+DAY}
       note(a,now(),'initiative-'+p.status)
