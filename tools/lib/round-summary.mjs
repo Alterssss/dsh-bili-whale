@@ -19,7 +19,7 @@ export function buildRoundSummary(events = [], { title = '', limit = 8 } = {}) {
       seen.set(bv, firstLine(e.text))
     } else if (e.kind === 'sent' && e.channel === 'comment') {
       const text = String(e.text ?? '').trim()
-      if (text) comments.push(text.length > 60 ? text.slice(0, 60) + '…' : text)
+      if (text) { const chars = Array.from(text); comments.push(chars.length > 60 ? chars.slice(0, 60).join('') + '…' : text) }
     }
   }
   const videos = [...seen.entries()].slice(0, limit)

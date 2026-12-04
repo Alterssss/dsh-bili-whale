@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
+import { fitDmText } from '../lib/dm-text.mjs'
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
 
 const argv = process.argv.slice(2)
@@ -185,7 +186,7 @@ try {
     const fdO = fs.openSync(outF, 'w'); const fdE = fs.openSync(errF, 'w')
     let r
     try {
-      r = spawnSync(NODE_EXE, [dmPath, '--msg', ' '+String(text), '--go'], { stdio: ['ignore', fdO, fdE], timeout: 300000 })
+      r = spawnSync(NODE_EXE, [dmPath, '--msg', fitDmText(String(text)), '--go'], { stdio: ['ignore', fdO, fdE], timeout: 300000 })
     } finally {
       try { fs.closeSync(fdO) } catch {}
       try { fs.closeSync(fdE) } catch {}
