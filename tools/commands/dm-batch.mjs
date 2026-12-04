@@ -10,7 +10,7 @@ const args=new Map(),argv=process.argv.slice(2)
 for(let i=0;i<argv.length;i++)if(argv[i].startsWith('--'))args.set(argv[i].slice(2),argv[i+1]&&!argv[i+1].startsWith('--')?argv[++i]:true)
 const cfg=config(),store=lifeStore(),controller=new AbortController()
 process.once('SIGTERM',()=>controller.abort());process.once('SIGINT',()=>controller.abort())
-const run=(args,signal)=>new Promise(resolve=>execFile(NODE_EXE,[fileURLToPath(new URL('./dm.mjs',import.meta.url)),...args.slice(1)],{env:process.env,windowsHide:true,timeout:240000,signal},(err,out,stderr)=>resolve({ok:!err,out,err:stderr})))
+const run=(args,signal)=>new Promise(resolve=>execFile(NODE_EXE,[fileURLToPath(new URL('./dm.mjs',import.meta.url)),...args.slice(1)],{env:process.env,windowsHide:true,timeout:240000,maxBuffer:16*1024*1024,signal},(err,out,stderr)=>resolve({ok:!err,out,err:stderr})))
 try{
   if(args.has('status')){console.log(JSON.stringify(store.read().settings.dmBatches??[],null,2))}
   else if(args.has('cancel'))console.log(JSON.stringify(await cancelBatch(store,String(args.get('cancel'))),null,2))

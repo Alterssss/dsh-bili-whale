@@ -411,6 +411,8 @@ node --unhandled-rejections=strict scripts/verify-formation-freshness.mjs
 node --unhandled-rejections=strict scripts/verify-affect-resilience.mjs
 node --unhandled-rejections=strict scripts/verify-scheduler-resilience.mjs
 node --unhandled-rejections=strict scripts/verify-diary-push-diag.mjs
+node --unhandled-rejections=strict scripts/verify-fs-resilience.mjs
+node --unhandled-rejections=strict scripts/verify-diary-push-limit.mjs
 ```
 
 这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。

@@ -1,3 +1,4 @@
+import { atomicWriteJson, readTextWithRetry } from '../lib/life-persistence.mjs'
 import { HOME } from '../lib/paths.mjs'
 // Exit contract: 0 = message/ack/baseline; 1 + {hit:false} = normal empty; 2 = invalid input; 3 = failure.
 import fs from 'node:fs'
@@ -11,8 +12,7 @@ const owner=String(config().owner?.mid??'').trim(),name=String(config().owner?.n
 const home=HOME
 const file=path.join(home,'.bili-ai/dm-await-state.json')
 function save(state) {
-  const tmp=file+'.'+crypto.randomUUID()+'.tmp'
-  try{fs.writeFileSync(tmp,JSON.stringify(state,null,2));fs.renameSync(tmp,file)}finally{fs.rmSync(tmp,{force:true})}
+  atomicWriteJson(file, state)
 }
 function acknowledge(state,message) {
   const same=Number(state.lastSeen)===message.ts
@@ -34,7 +34,7 @@ function emit(message){console.log(json?JSON.stringify(message):'DM_HIT mid='+ow
 async function main(){
   if(!owner){console.error('配置里 owner.mid 为空');return 2}
   let state={}
-  try{state=JSON.parse(fs.readFileSync(file,'utf8'));if(!state||typeof state!=='object'||Array.isArray(state))throw Error('invalid state')}
+  try{state=JSON.parse(readTextWithRetry(file));if(!state||typeof state!=='object'||Array.isArray(state))throw Error('invalid state')}
   catch(e){if(e.code!=='ENOENT')throw Error('私信状态无法读取，已停止推进已读位置：'+e.message)}
   if(state.owner&&state.owner!==owner)state={}
   if(state.lastSeen!==undefined&&(!Number.isFinite(Number(state.lastSeen))||Number(state.lastSeen)<0))throw Error('私信游标损坏，已停止读取')
@@ -59,7 +59,7 @@ async function main(){
   }
   if(state.pending?.mid===owner&&!argv.includes('--baseline')){emit(state.pending);return 0}
   if(!state.queue?.length||argv.includes('--baseline')){
-    const cred=JSON.parse(fs.readFileSync(path.join(home,'.bili-ai/credentials.json'),'utf8'))
+    const cred=JSON.parse(readTextWithRetry(path.join(home,'.bili-ai/credentials.json')))
     const headers={'user-agent':'Mozilla/5.0',referer:'https://www.bilibili.com/',cookie:'SESSDATA='+cred.sessdata+'; bili_jct='+cred.bili_jct+'; buvid3='+cred.buvid3}
     const result=await readHistory(owner,headers,state,{baseline:argv.includes('--baseline')})
     if(argv.includes('--baseline')){

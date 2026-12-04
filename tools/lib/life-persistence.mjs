@@ -4,6 +4,36 @@ import crypto from 'node:crypto'
 
 const id = () => crypto.randomUUID()
 
+// Windows 上 rename 可能被安全软件/索引器/并发读者短暂占住（EPERM/EACCES/EBUSY）。
+// 这是原子替换的固有抖动，不是数据错误：短暂退避后重试，拿到锁的那个瞬间就能完成。
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RENAME_ATTEMPTS = 8
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+function retryFile(operation, { retry = true } = {}) {
+  let delay = 20
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return operation()
+    } catch (error) {
+      if (!retry || !RENAME_RETRY_CODES.has(error.code) || attempt >= RENAME_ATTEMPTS - 1) throw error
+      sleepSync(delay)
+      delay = Math.min(300, delay * 2)
+    }
+  }
+}
+
+export function renameWithRetry(from, to, opts) {
+  return retryFile(() => fs.renameSync(from, to), opts)
+}
+
+export function readTextWithRetry(file, opts) {
+  return retryFile(() => fs.readFileSync(file, 'utf8'), opts)
+}
+
 export function initialLifeState() {
   return {
     version: 1,
@@ -21,20 +51,24 @@ export function initialLifeState() {
   }
 }
 
-export function atomicWriteJson(file, value) {
+export function atomicWriteJson(file, value, opts) {
+  atomicWriteText(file, JSON.stringify(value) + '\n', opts)
+}
+
+export function atomicWriteText(file, text, opts) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.' + id() + '.tmp'
   try {
     const fd = fs.openSync(tmp, 'w', 0o600)
     try {
-      fs.writeFileSync(fd, JSON.stringify(value) + '\n')
+      fs.writeFileSync(fd, text)
       fs.fsyncSync(fd)
     } finally {
       fs.closeSync(fd)
     }
-    fs.renameSync(tmp, file)
+    renameWithRetry(tmp, file, opts)
   } finally {
-    fs.rmSync(tmp, { force: true })
+    retryFile(() => fs.rmSync(tmp, { force: true }), opts)
   }
 }
 

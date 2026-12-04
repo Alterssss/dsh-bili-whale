@@ -1,3 +1,21 @@
+## 1.0.5.1（2026-12-05）
+
+### 文件持久化底座与抗 Windows 瞬时锁
+
+- 新增统一写入底座：`atomicWriteJson` / `atomicWriteText` / `readTextWithRetry` / `renameWithRetry`，遇到 `EPERM` / `EACCES` / `EBUSY` 时按 8 次、20–300ms 退避重试（总计约 1.2 秒），覆盖 `checkpoint.json` 与全仓 P0/P1 核心状态：traffic、作息、投递与会话账本、额度与去重、监听游标、待审回复、日记正文、语料与配置/人设/凭据。
+- 堵死发信后记账失败引发的重复发送：traffic / dm / quota / comment 的告警不再抛错中断已发送结果；附带回执未落盘时暂停重发；唤醒按 `requestId` 核对持久化 `accepted` 回执，宽限窗不再重复投递。
+- 会话文件损坏时自动备份为 `.corrupt.<timestamp>` 并自愈，避免调度器因单文件损坏停摆。
+
+### 日记推送与文本上限
+
+- 修复 `DIARY_PUSH_FAILED`：新增 `dm-text.mjs`，按 Unicode 码点与 UTF-16 双上限（≤295 码点且 ≤300 单元）在句末/空白处收口并补 `…`，不劈 emoji 代理对；DM 通知不再因正文超 300 必败。
+- 统一 dm 300 码点校验与摘要文本的码点安全截断（round-summary、social-worker）。
+- 为 `runBili` / `execNode` / `dm-batch` 补齐 16 MiB `maxBuffer`。
+
+### 回归
+
+- 新增 `scripts/verify-fs-resilience.mjs`、`scripts/verify-diary-push-limit.mjs` 两套离线回归，以及 `tests/life-persistence-retry.test.mjs` 单元测试。
+
 ## 1.0.5（2026-12-04）
 
 ### RFC、证据边界与公开互动披露

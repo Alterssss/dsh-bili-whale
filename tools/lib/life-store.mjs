@@ -44,7 +44,7 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
   }
   async function tx(fn,afterCommit=null,{projectionOptional=false,retryWrite=null}={}) {
     if(!String(account).trim()||!String(owner).trim())throw Error('长期状态写入需要明确账号和主人')
-    const persist=(file,value)=>retryWrite?retryWrite(()=>{checkOperation();atomic(file,value)}):atomic(file,value)
+    const persist=(file,value)=>retryWrite?retryWrite(()=>{checkOperation();atomic(file,value,{retry:false})}):atomic(file,value)
     checkOperation()
     if(retryWrite)await retryWrite(()=>fs.mkdirSync(dir,{recursive:true}));else fs.mkdirSync(dir,{recursive:true})
     let release

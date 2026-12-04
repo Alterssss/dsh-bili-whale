@@ -1,4 +1,5 @@
 // Shared planning engine: absolute timestamps and persistent per-window history.
+import { atomicWriteJson } from '../lib/life-persistence.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { dshPath } from '../lib/paths.mjs'
@@ -11,7 +12,7 @@ import { config } from '../lib/config.mjs'
 import { lifeStore } from '../lib/life-runtime.mjs'
 const STATE = dshPath('whale-night.json')
 const load = () => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')) } catch { return {} } }
-const save = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n') }
+const save = atomicWriteJson
 const [cmd, ...args] = process.argv.slice(2)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 if (cmd === 'trigger') {
