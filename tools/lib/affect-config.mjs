@@ -1,6 +1,6 @@
 import {diagnose} from './diagnostics.mjs'
 
-export const AFFECT_DEFAULTS=Object.freeze({enabled:true,moodHalfLifeHours:6,shareDecayPerHour:2,shareAccrualPerHour:6,trigger:70,rearm:40,initiativeGapMinutes:180,initiativeDailyMax:2,ownerIdleMinutes:30,analysisDailyMax:24,coverageDailyMax:6})
+export const AFFECT_DEFAULTS=Object.freeze({enabled:true,moodHalfLifeHours:16,shareDecayPerHour:2,shareAccrualPerHour:6,trigger:70,rearm:40,initiativeGapMinutes:180,initiativeDailyMax:2,ownerIdleMinutes:30,analysisDailyMax:24,coverageDailyMax:6})
 const ranges=[
   ['moodHalfLifeHours',1,48],['shareDecayPerHour',0,10],['shareAccrualPerHour',0,10],
   ['trigger',40,100],['rearm',0,60],['initiativeGapMinutes',60,1440],['initiativeDailyMax',0,5],

@@ -1,6 +1,6 @@
 import {attachDiary,validateDiary} from './diary-state.mjs'
 import {captureSessionBoundary,sessionBoundaryChanged} from './session-boundary.mjs'
-import {attachAffect,ensureAffect,syncAffect,affectSendCheck,bindAffectSend,affectDispatched,affectSettled} from './affect-state.mjs'
+import {attachAffect,ensureAffect,shareSilence,syncAffect,affectSendCheck,bindAffectSend,affectDispatched,affectSettled} from './affect-state.mjs'
 import {validateAffect,affectContext} from './affect-engine.mjs'
 import {observeRelations,validateRelations} from './memory-relations.mjs'
 import {checkOperation} from './operation-context.mjs'
@@ -238,7 +238,12 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
       if(status==='sent'){
         const sentEvent=event(s,'sent',{operationId:token,phase:'apiAccepted',taskId:p.taskId??s.drafts.find(d=>d.id===p.draftId)?.taskId,channel:p.channel,target:p.target,thread:p.thread,parent:p.parent,hash:p.hash,text:p.text,receipt:String(receipt),origin:'tool'})
         if(p.share)sentEvent.data={share:true}
-        if(p.affectPlanId)sentEvent.data={...sentEvent.data,initiative:true}
+        if(p.affectPlanId){
+          const plan=s.affect.pendingInitiative
+          sentEvent.data={...sentEvent.data,initiative:true,planId:p.affectPlanId,
+            topicId:p.affectTopicId??(plan?.id===p.affectPlanId?plan.topicId:null)??null,
+            requestId:p.affectRequestId??(plan?.id===p.affectPlanId?plan.requestId:null)??null}
+        }
         if(p.socialJobId)sentEvent.data={...sentEvent.data,initiative:true,socialJobId:p.socialJobId}
         if(p.channel==='dynamic')sentEvent.data={...sentEvent.data,visibility:'public'}
         if(p.dmImageHash){
@@ -313,7 +318,13 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
       const hit=active.filter(m=>{const value=String(m.scope.value).toLowerCase();const field=m.scope.field;return field==='keyword'?String(candidate.title??'').toLowerCase().includes(value):String(candidate[field]??'').toLowerCase()===value})
       return {excluded:hit.some(m=>m.effect==='exclude'),boost:Math.min(4,hit.filter(m=>m.effect==='prefer').length*2),ids:hit.map(m=>m.id)}
     },
-    compileSnapshot(s,query='',scene='private',options={}){const snapshot=compileContext(s,{query,scene,limit:cfg.memoryChars,recent:cfg.recentEvents,at:now(),dynamicMemory:cfg.dynamicMemory,...options});const affect=affectContext(s.affect,scene,now(),cfg.affect);if(affect&&!snapshot.blocked)snapshot.text+='\n'+affect;return snapshot},
+    compileSnapshot(s,query='',scene='private',options={}){const snapshot=compileContext(s,{query,scene,limit:cfg.memoryChars,recent:cfg.recentEvents,at:now(),dynamicMemory:cfg.dynamicMemory,...options});if(!snapshot.blocked && cfg.enabled && !cfg.paused && !s.settings.paused && cfg.affect.enabled){
+        const full=typeof fullConfig==='function'?fullConfig():fullConfig
+        const quiet=full?.owner?.mid?shareSilence(full,now()):{}
+        const mood=affectContext(s.affect,scene,now(),cfg.affect,quiet)
+        if(mood){snapshot.text+='\n'+mood;snapshot.includesAffect=true}
+      }
+      return snapshot},
     contextSnapshot(query='',scene='private',options={}){return api.compileSnapshot(read(),query,scene,options)},
     context(query='',scene='private'){
       const result=api.contextSnapshot(query,scene)
@@ -406,7 +417,7 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
     export(){const s=read();return {exportedAt:now(),...s,archiveContents:s.archives.map(a=>{const raw=fs.readFileSync(path.join(dir,'archive',path.basename(a.name)),'utf8');if(archiveDigest(raw)!==a.digest)throw Error('历史归档校验失败');return {name:a.name,...JSON.parse(raw)}})}},
     status(){const s=read();return {schema:1,revision:s.revision,policyRevision:s.settings.policyRevision??0,recovery:fs.existsSync(checkpointFile)?'checkpoint':'legacy-state',learning:api.learningStatus(),affect:api.affectStatus(),diary:api.diaryStatus(),dynamicMemory:api.dynamicStatus(),memoryRevision:s.settings.memoryRevision??0,capabilities:{formation:'session-file-two-stage',privateContinuity:'shared-main',externalIngress:'adapter-required',behaviorEvaluation:'not-live-validated',context:'ok',readFacade:'ok',hostToolIsolation:'unavailable',erase:'unavailable'},enabled:cfg.enabled,paused:cfg.paused||!!s.settings.paused,events:s.events.length,archives:s.archives.length,chat:{batches:(s.settings.dmBatches??[]).map(b=>({id:b.id,status:b.status,parts:b.parts.map(p=>p.status)})),jobs:(s.settings.socialJobs??[]).map(j=>({id:j.id,kind:j.kind,status:j.status})),replyInbox:s.settings.shareReplyInbox??[]},pending:Object.entries(s.pending).map(([id,p])=>({id,channel:p.channel,target:p.target,at:p.at,status:p.status,phase:p.phase??'legacy-uncertain',operationId:p.operationId??id})),threads:Object.values(s.threads),memories:s.memories,proposals:s.proposals,agenda:s.agenda,leases:s.leases,activities:s.settings.activityQueue??[],lastArchiveAt:s.settings.lastArchiveAt??null}}
   }
-  attachAffect(api,cfg)
+  attachAffect(api,cfg,fullConfig)
   attachDiary(api,cfg,{event,fullConfig})
   attachDynamicMemory(api,cfg)
   attachCognition(api,{event,account,owner,cfg})
