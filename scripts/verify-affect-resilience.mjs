@@ -5,7 +5,13 @@ import path from 'node:path'
 const home=fs.mkdtempSync(path.join(os.tmpdir(),'whale-resilience-'))
 Object.assign(process.env,{HOME:home,USERPROFILE:home,DSH_HOME:home,BILI_WHALE_CONFIG:path.join(home,'config.json')})
 const {lifeStore}=await import('../tools/lib/life-runtime.mjs')
-const {createAffectWorker}=await import('../lib/affect-worker.js')
+const {createAffectWorker, affectFailureDetails}=await import('../lib/affect-worker.js')
+  {
+    const diag=affectFailureDetails({details:{kind:'max-tokens',reasoningBytes:120,outputBytes:340,maxTokens:4800}},'analysis')
+    assert.deepEqual(diag,{kind:'max-tokens',stage:'analysis',finishReason:'max-tokens',reasoningBytes:120,outputBytes:340,maxTokens:4800})
+    const missing=affectFailureDetails({code:'AFFECT_FINISH_INVALID'})
+    assert.equal(missing.reasoningBytes,'unknown');assert.equal(missing.outputBytes,'unknown');assert.equal(missing.maxTokens,'unknown');assert.equal(missing.finishReason,'unknown')
+  }
 const config={self:{mid:'1'},owner:{mid:'2'},life:{draftMode:'cat-draft',corpusEnabled:false}}
 const fixture=name=>lifeStore(config,{dshHome:path.join(home,name),fullConfig:config})
 const text='水面的反光随着视角变化'
