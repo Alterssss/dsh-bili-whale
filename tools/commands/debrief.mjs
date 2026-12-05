@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
 import { dshPath } from '../lib/paths.mjs'
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
+import { parseFrameLines } from '../lib/video-frames.mjs'
 import { buildDebriefReport, parseFrameOutput } from '../local/report/debrief-data.mjs'
 import { render as renderDefault } from '../local/report/debrief-default.mjs'
 import { loadProfile, checkRequired } from '../local/report/profile.mjs'
@@ -195,11 +196,12 @@ try {
 } catch (e) { commentsData = { error: String(e.message) } }
 
 // ── ⑥ 画面抽帧（交给 read_image）──
-let framesData = { enabled: false }
+let framesData = { enabled: false, frames: [] }
 if (!opt['no-frames']) {
   let frameError = null
   let toolLines = []
   let sheet = null
+  let frames = []
   try {
     // ⚠️ 必须用 fileURLToPath：用 URL.pathname 会把路径里的空格变成 %20（实测踩过）
     const watch = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bili-watch.mjs')
@@ -207,9 +209,10 @@ if (!opt['no-frames']) {
     //   capture 的默认超时是 120s，而「场景检测空跑 + 下载 + 抽帧」按时长线性长 ✗
     //   改成按时长算：120s + 每秒视频 1.5s（25 分钟 → 约 40 分钟余量 ✓）
     const framesTimeout = 120_000 + Math.round((Number(dur ?? 0) || 0) * 1.5) * 1000
-    const out = execFileSync(NODE_EXE, [watch, bvid, GRID, ...(opt.tile !== undefined ? ['--tile', String(opt.tile)] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: framesTimeout })
+    const out = execFileSync(NODE_EXE, [watch, bvid, GRID, '--keep-frames', ...(opt.tile !== undefined ? ['--tile', String(opt.tile)] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: framesTimeout })
     const parsed = parseFrameOutput(out)
     toolLines = parsed.toolLines
+    frames = parseFrameLines(out)
     sheet = parsed.sheet
   } catch (e) { frameError = String(e.message).slice(0, 200) }
 
@@ -238,7 +241,7 @@ if (!opt['no-frames']) {
       }
     } catch (e) { stripData = { enabled: true, error: String(e.message).slice(0, 200), noMp4: false } }
   }
-  framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData }
+  framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData, frames }
 }
 
 // ── 输出层：先产出 report，再交给渲染器逐行 console.log ──────────────
