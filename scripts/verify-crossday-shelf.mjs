@@ -136,6 +136,7 @@ let asset, first
   check('footprints echoes 数组', Array.isArray(globalThis.__crossdayFp.echoes))
   check('bili.mjs 挂载 shelf/footprints', src('../tools/bili.mjs').includes('commands/shelf.mjs') && src('../tools/bili.mjs').includes('commands/footprints.mjs'))
   check('scheduler 有 self channel + /足迹', src('../lib/scheduler.js').includes('bili-whale-self:') && src('../lib/scheduler.js').includes('dm-footprints')) 
+  check('自唤醒/回声使用合法 private-main 角色', !/sessionRole: 'private-reply'/.test(src('../lib/scheduler.js')) && /sessionRole: 'private-main'/.test(src('../lib/scheduler.js')))
   check('listenTick 评论回声分流', src('../lib/scheduler.js').includes('reviewCommentEcho') && src('../lib/scheduler.js').includes('echoHits'))
   check('session-delivery 识别 self', src('../lib/session-delivery.js').includes("bili-whale-self:')?'self'"))
 }
