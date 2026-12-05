@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  parseFrameLines, validateDmPicture, promoteFrame, resolveFrameAsset, resolveDmPicture,
+  parseFrameLines, validateDmPicture, promoteFrame, resolveFrameAsset, resolveDmPicture, cleanupStaleFrameDirs, frameMode, FRAME_POLICY, segmentFrames,
   cleanupFrameAlbum, cleanupShots,
 } from '../tools/lib/video-frames.mjs'
 
@@ -101,9 +101,53 @@ let first, second
   fs.writeFileSync(oldFile, 'x'); fs.writeFileSync(newFile, 'y')
   const old = (Date.now() - 20 * 86400000) / 1000
   fs.utimesSync(oldFile, old, old)
+
+  const dryFile = path.join(shots, 'dry-old.jpg')
+  fs.writeFileSync(dryFile, 'z'); fs.utimesSync(dryFile, old, old)
+  const dry = cleanupShots({ dir: shots, maxAgeDays: 14, dryRun: true })
+  check('shots --dry 只列不删', dry.dryRun === true && dry.files.includes(dryFile) && fs.existsSync(dryFile), JSON.stringify(dry))
+  fs.rmSync(dryFile, { force: true })
   const result = cleanupShots({ dir: shots, maxAgeDays: 14 })
   check('旧 shots 被清、新的保留', !fs.existsSync(oldFile) && fs.existsSync(newFile), JSON.stringify(result))
   fs.rmSync(shots, { recursive: true, force: true })
+}
+
+// ⓪ 三档策略 / 预算 / 残留清理 / 分段部分帧
+{
+  check('<180s 走整片', frameMode({ duration: 179, sizeBytes: 2 * 1024 * 1024 }).mode === 'full')
+  check('180s 走分段', frameMode({ duration: 180 }).mode === 'segment')
+  check('900s 仍走分段', frameMode({ duration: 900 }).mode === 'segment')
+  check('>900s 默认跳过', frameMode({ duration: 901 }).mode === 'skip')
+  check('>900s + ≤90s 窗口可抽', frameMode({ duration: 1800, rangeSec: 90 }).mode === 'segment')
+  check('>900s + >90s 窗口跳过', frameMode({ duration: 1800, rangeSec: 91 }).mode === 'skip')
+  check('>80MB 短视频回退分段', frameMode({ duration: 60, sizeBytes: 81 * 1024 * 1024 }).mode === 'segment')
+  check('预算 120s', FRAME_POLICY.frameBudgetMs === 120000)
+  check('单帧 8s', FRAME_POLICY.segmentFrameTimeoutMs === 8000)
+
+  const staleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'frames-stale-'))
+  const oldDir = path.join(staleRoot, '.frames-old'); const newDir = path.join(staleRoot, '.frames-new')
+  fs.mkdirSync(oldDir); fs.mkdirSync(newDir)
+  const old = (Date.now() - 2 * 3600_000) / 1000
+  fs.utimesSync(oldDir, old, old)
+  const cleaned = cleanupStaleFrameDirs(staleRoot)
+  check('>1h 残留被清、新的保留', cleaned.removed === 1 && !fs.existsSync(oldDir) && fs.existsSync(newDir), JSON.stringify(cleaned))
+  fs.rmSync(staleRoot, { recursive: true, force: true })
+
+  const segDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frames-seg-'))
+  let calls = 0
+  const fakeRun = async (ffmpeg, args) => {
+    calls += 1
+    if (calls <= 2) {
+      const out = args[args.length - 1].replace('%d', '1')
+      fs.writeFileSync(out, Buffer.alloc(32, 1))
+      return { stdout: '', stderr: '' }
+    }
+    throw Error('simulated timeout')
+  }
+  const seg = await segmentFrames({ ffmpeg: 'ffmpeg', url: 'https://example.invalid', times: [1,2,3,4,5,6,7,8,9], directory: segDir, duration: 600, uniform: true, run: fakeRun })
+  check('分段部分成功不抛错', seg.frames.length === 2 && seg.failed.length === 7, JSON.stringify({ frames: seg.frames.length, failed: seg.failed.length, calls }))
+  check('部分帧文件存在', seg.frames.every(f => fs.existsSync(f.path)))
+  fs.rmSync(segDir, { recursive: true, force: true })
 }
 
 // ⑥ 接线
@@ -111,7 +155,7 @@ let first, second
   const src = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')
   check('bili-watch 输出 FRAME 行', src('../tools/commands/bili-watch.mjs').includes("console.log('FRAME: '"))
   check('debrief 用 --keep-frames', src('../tools/commands/debrief.mjs').includes("'--keep-frames'"))
-  check('debrief 暴露 frames', src('../tools/commands/debrief.mjs').includes('framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData, frames }'))
+  check('debrief 暴露 frames', src('../tools/commands/debrief.mjs').includes('framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData, frames, mode: frameModeLine, elapsedMs: frameMs }'))
   check('dm 使用 validateDmPicture', src('../tools/commands/dm.mjs').includes('validateDmPicture(PIC)'))
 }
 

@@ -8,10 +8,56 @@ import { atomicWriteJson } from './life-persistence.mjs'
 
 const execute = promisify(execFile)
 
+// ── 三档抽帧策略（2026-12-05 v1.0.6-1C）────────────────────────────────────
+// 短视频整片下载（小文件更稳），中视频分段直取（不落整片），长视频默认不抽帧。
+export const FRAME_POLICY = Object.freeze({
+  shortMaxSec: 180,
+  longMaxSec: 900,
+  fullDownloadMaxBytes: 80 * 1024 * 1024,
+  segmentFrameTimeoutMs: 8000,
+  frameBudgetMs: 120_000,
+  maxWindowSec: 90,
+})
+
+export function frameMode({ duration, sizeBytes = 0, rangeSec = 0, forceFull = false } = {}) {
+  const sec = Number(duration)
+  if (!Number.isFinite(sec) || sec <= 0) throw Error('视频时长无效')
+  if (forceFull) return { mode: 'full', reason: 'forced' }
+  if (rangeSec > 0) {
+    if (Number(rangeSec) > FRAME_POLICY.maxWindowSec) return { mode: 'skip', reason: 'window-too-long' }
+    return { mode: 'segment', reason: 'window' }
+  }
+  if (sec < FRAME_POLICY.shortMaxSec) {
+    if (sizeBytes && Number(sizeBytes) > FRAME_POLICY.fullDownloadMaxBytes) return { mode: 'segment', reason: 'full-over-80mb' }
+    return { mode: 'full', reason: 'short' }
+  }
+  if (sec <= FRAME_POLICY.longMaxSec) return { mode: 'segment', reason: 'medium' }
+  return { mode: 'skip', reason: 'long-video' }
+}
+
+/** 清掉被 kill 留下的 .frames-*；只动指定目录，默认 1 小时。 */
+export function cleanupStaleFrameDirs(directory, { maxAgeMs = 3600_000, now = Date.now() } = {}) {
+  const base = path.resolve(directory)
+  if (!fs.existsSync(base)) return { removed: 0, names: [] }
+  const names = []
+  for (const name of fs.readdirSync(base)) {
+    if (!name.startsWith('.frames-')) continue
+    const full = path.join(base, name)
+    let st
+    try { st = fs.lstatSync(full) } catch { continue }
+    if (!st.isDirectory()) continue
+    if (now - st.mtimeMs < maxAgeMs) continue
+    try { fs.rmSync(full, { recursive: true, force: true }); names.push(name) } catch { /* 忽略单个 */ }
+  }
+  return { removed: names.length, names }
+}
+
+/** 分段直取：并发固定 3，单帧 8s，最多重试 1 次；允许部分帧成功。 */
 export async function segmentFrames({ffmpeg, url, times, directory, duration, uniform=false, run=execute}) {
   let next = 0
-  const errors = []
-  const concurrency = duration < 300 ? 1 : 3
+  const failed = []
+  const frames = []
+  const concurrency = 3
   async function worker() {
     while (next < times.length) {
       const index = next++
@@ -26,18 +72,21 @@ export async function segmentFrames({ffmpeg, url, times, directory, duration, un
           await run(ffmpeg, ['-y','-loglevel','error','-headers','Referer: https://www.bilibili.com/\r\nUser-Agent: Mozilla/5.0\r\n',
             '-ss',start.toFixed(2),'-t',uniform?'1':'10','-i',url,'-an','-vf',filter,
             '-frames:v',uniform?'1':'2','-q:v','2',prefix+'-%d.jpg'],
-          {windowsHide:true, timeout:Math.min(20000, remaining ?? 20000), maxBuffer:1024*1024})
+          {windowsHide:true, timeout:Math.min(FRAME_POLICY.segmentFrameTimeoutMs, remaining ?? FRAME_POLICY.segmentFrameTimeoutMs), maxBuffer:1024*1024})
           const frame = fs.existsSync(prefix+'-2.jpg') ? prefix+'-2.jpg' : prefix+'-1.jpg'
           if (!fs.existsSync(frame) || fs.statSync(frame).size === 0) throw Error('没有生成帧')
-          fs.renameSync(frame, path.join(directory, 'f'+String(index).padStart(2,'0')+'.jpg'))
+          const dest = path.join(directory, 'f'+String(index).padStart(2,'0')+'.jpg')
+          fs.renameSync(frame, dest)
           success = true
-        } catch { /* Retry this read once, then let the caller use the complete download. */ }
+        } catch { /* 最多重试一次；仍失败就保留其它成功帧 */ }
       }
-      if (!success) errors.push(index)
+      if (success) frames.push({ index, timeSec: Number(times[index]), path: path.join(directory, 'f'+String(index).padStart(2,'0')+'.jpg') })
+      else failed.push(index)
     }
   }
   await Promise.all(Array.from({length:Math.min(concurrency,times.length)}, worker))
-  if (errors.length) throw Error('分段抽帧失败 ' + errors.length + '/' + times.length)
+  frames.sort((a, b) => a.index - b.index)
+  return { frames, failed, attempted: times.length }
 }
 
 // ── 单帧时间码 / 受控相册 / DM 图片校验 ─────────────────────────────────────
@@ -164,7 +213,7 @@ export function cleanupFrameAlbum({ root, maxAssets = ALBUM_MAX_ASSETS, maxAgeDa
 }
 
 /** 手动滚动清理 ~/.dsh/shots；不自动调用，只删指定目录里的旧文件。 */
-export function cleanupShots({ dir, maxAgeDays = 14, maxFiles = 0, now = Date.now() }) {
+export function cleanupShots({ dir, maxAgeDays = 14, maxFiles = 0, now = Date.now(), dryRun = false }) {
   const base = path.resolve(dir)
   if (!fs.existsSync(base)) return { removed: 0 }
   const ttl = Math.max(1, Number(maxAgeDays) || 14) * 24 * 3600 * 1000
@@ -184,6 +233,7 @@ export function cleanupShots({ dir, maxAgeDays = 14, maxFiles = 0, now = Date.no
     const rest = files.filter(f => !targets.includes(f)).sort((a, b) => a.mtimeMs - b.mtimeMs)
     targets = targets.concat(rest.slice(0, files.length - targets.length - maxFiles))
   }
+  if (dryRun) return { removed: 0, dryRun: true, files: targets.map(f => f.path), bytes: targets.reduce((n, f) => n + (fs.existsSync(f.path) ? fs.statSync(f.path).size : 0), 0) }
   let removed = 0
   for (const f of targets) {
     if (!inside(base, f.path)) continue
