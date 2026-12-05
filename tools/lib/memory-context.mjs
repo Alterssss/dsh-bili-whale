@@ -131,7 +131,7 @@ export function compileContextBase(s,{query='',scene='private',limit=6000,recent
     if(!line)continue
     const cost=Array.from(line).length+1
     if(blocked||lines>=2||cost>90||evolutionUsed+cost>Math.min(180,Math.floor(limit*0.03))||used+cost>limit){omitted.push({ids:[m.id],reason:'evolution-budget'});continue}
-    add('evolution',line,[{id:m.id,version:m.baseVersion}]);evolutionUsed+=cost;lines++
+    add('evolution',line,[{id:m.id,version:m.version??1}]);evolutionUsed+=cost;lines++
   }
   if(recent>0)for(const e of s.events.filter(e=>!seen.has(e.id)&&!e.withdrawn&&!e.deleted&&!['revoked','withdrawn','deleted'].includes(e.status)&&!(s.cognition?.deletedIds??[]).includes(e.id)&&['received','sent','video-read','observed'].includes(e.kind)&&e.data?.test!==true&&visible(e,scene)&&(!query.trim()||contextScore(query,e.text??'')>0)).slice(-Math.min(recent,4)))add('recent',JSON.stringify({id:e.id,kind:e.kind,at:e.at,text:String(e.text??'').slice(0,300),source:e.origin}),[{id:e.id}])
   if(blocked)diagnostics.push({code:'MANDATORY_CONTEXT_OVER_BUDGET',detail:'停止本次生成；规则和例外未截断，请提高预算或缩小适用范围'})
