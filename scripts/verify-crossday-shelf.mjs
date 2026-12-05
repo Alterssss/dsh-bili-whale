@@ -116,6 +116,7 @@ let asset, first
     },
   }
   const fp = buildFootprints(life, { days: 7, now: day1 + 3000 })
+  globalThis.__crossdayFp = fp
   check('足迹聚合帧/预约/看片/评论/日记', fp.shelf.frames.length === 1 && fp.shelf.appointments.length === 1 && fp.videos.length === 1 && fp.comments.length === 1 && fp.diaries.length === 1, JSON.stringify(fp.counts))
   const compact = formatCompact(fp, { view: 'all' })
   check('/足迹 紧凑文本', compact.includes('今天') && compact.includes('窗台帧'), JSON.stringify(compact))
@@ -130,8 +131,12 @@ let asset, first
   const src = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')
   check('index 暴露 footprints 路由', src('../lib/index.js').includes('/dsh-bili/api/footprints') && src('../lib/index.js').includes('buildFootprints'))
   check('index 暴露 frames 路由 + 400/404', src('../lib/index.js').includes('/dsh-bili/api/frames/') && src('../lib/index.js').includes('bad ? 400 : 404'))
+  check('shelf pocket-add 接线', fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('addPocketPhrase') && fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('pocket-add'))
+  check('footprints frame thumbUrl 契约', globalThis.__crossdayFp.shelf.frames[0].thumbUrl === '/dsh-bili/api/frames/' + asset.assetId)
+  check('footprints echoes 数组', Array.isArray(globalThis.__crossdayFp.echoes))
   check('bili.mjs 挂载 shelf/footprints', src('../tools/bili.mjs').includes('commands/shelf.mjs') && src('../tools/bili.mjs').includes('commands/footprints.mjs'))
-  check('scheduler 有 self channel + /足迹', src('../lib/scheduler.js').includes('bili-whale-self:') && src('../lib/scheduler.js').includes('dm-footprints'))
+  check('scheduler 有 self channel + /足迹', src('../lib/scheduler.js').includes('bili-whale-self:') && src('../lib/scheduler.js').includes('dm-footprints')) 
+  check('listenTick 评论回声分流', src('../lib/scheduler.js').includes('reviewCommentEcho') && src('../lib/scheduler.js').includes('echoHits'))
   check('session-delivery 识别 self', src('../lib/session-delivery.js').includes("bili-whale-self:')?'self'"))
 }
 

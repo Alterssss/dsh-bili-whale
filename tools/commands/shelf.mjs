@@ -8,14 +8,16 @@ import { config } from '../lib/config.mjs'
 import { lifeStore } from '../lib/life-runtime.mjs'
 import { promoteFrame, resolveFrameAsset, cleanupFrameAlbum } from '../lib/video-frames.mjs'
 import { createSelfSchedule, parseWhen } from '../../lib/self-schedule.js'
+import { addPocketPhrase } from '../lib/pocket.mjs'
 
 const uid = () => crypto.randomUUID()
 const die = (msg, code = 2) => { console.error(msg); process.exit(code) }
 const argv = process.argv.slice(2)
 const cmd = argv[0]
-if (!['save-frame', 'appoint', 'snooze', 'drop', 'done', 'list'].includes(cmd)) {
-  die('用法: shelf save-frame --bv <BV> --path <帧> --time <秒> --why "<理由>" [--p 1]\n' +
-      '      shelf appoint --when "<时间>" --target "<BV或话题>" --note "<纸条>" [--frame <assetId>]\n' +
+if (!['save-frame', 'pocket-add', 'appoint', 'snooze', 'drop', 'done', 'list'].includes(cmd)) {
+  die('用法: shelf save-frame --bv <BV> --path <帧> --time <秒> --why "<理由>" [--p 1]' + String.fromCharCode(10) +
+      '      shelf pocket-add --phrase "<原话>" --source "<出处>" --why "<理由>"' + String.fromCharCode(10) +
+      '      shelf appoint --when "<时间>" --target "<BV或话题>" --note "<纸条>" [--frame <assetId>]' + String.fromCharCode(10) +
       '      shelf snooze <itemId> --when "<时间>" | shelf drop <itemId> | shelf done <itemId> | shelf list')
 }
 const opt = {}
@@ -65,6 +67,10 @@ try {
       assetId: asset.assetId, bv, p, timeSec, why,
     })
     console.log(JSON.stringify({ ok: true, command: 'save-frame', assetId: asset.assetId, path: asset.path, timeSec, cleanup }))
+  } else if (cmd === 'pocket-add') {
+    const phrase = requireOpt('phrase'), source = requireOpt('source'), why = requireOpt('why')
+    const result = await addPocketPhrase(life, { phrase, source, why })
+    console.log(JSON.stringify({ ok: true, command: 'pocket-add', result }))
   } else if (cmd === 'appoint') {
     const when = parseWhen(requireOpt('when'))
     const target = requireOpt('target')
