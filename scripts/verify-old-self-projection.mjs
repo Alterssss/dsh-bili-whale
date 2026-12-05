@@ -17,6 +17,7 @@ const lines=s=>s.segments.filter(r=>r.kind==='evolution')
 try{
   const projected=render()
   assert.match(lines(projected)[0].text,/曾觉得「镜头很冷」.*暖光打在墙上.*现在觉得「镜头很温暖」/)
+    assert.deepEqual(lines(projected)[0].refs,[{id:'m',version:2}])
   assert.ok(!projected.segments.find(r=>r.kind==='recall').text.includes(old.text))
   assert.ok(Array.from(lines(projected)[0].text).length+1<=90)
   for(const id of ['m2','m3']){
