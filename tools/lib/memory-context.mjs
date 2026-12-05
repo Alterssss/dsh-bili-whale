@@ -1,3 +1,4 @@
+import {selectPocketHint} from './pocket.mjs'
 import {contextScore} from './context-relevance.mjs'
 import {workingSegments} from './cognition.mjs'
 import crypto from 'node:crypto'
@@ -137,6 +138,31 @@ export function compileContextBase(s,{query='',scene='private',limit=6000,recent
   if(blocked)diagnostics.push({code:'MANDATORY_CONTEXT_OVER_BUDGET',detail:'停止本次生成；规则和例外未截断，请提高预算或缩小适用范围'})
   const text=blocked?'':segments.map(s=>s.text).join('\n')
   return {...(mood?{includesAffect:true}:{}),contextId:digest({scene,text,policyRevision:s.settings.policyRevision??0}),stateRevision:s.revision,policyRevision:s.settings.policyRevision??0,permissionVersion:s.settings.permissionVersion??0,scene,segments,budget:{unit:'unicode-codepoints',limit,used},omitted,diagnostics,blocked,text,capability:'fallback'}
+}
+
+export function shelfContextRows(items,query,at,album,scene){
+  const pocket=selectPocketHint(items,query,at)
+  const rows=[]
+  for(const event of items){
+    const d=event.data
+    let text
+    switch(event.kind){
+      case 'frame':
+        text='我留的画面 ['+d.assetId+'] '+d.bv+' / P'+d.p+' / '+d.timeSec+'s / '+excerpt(d.why,90)+(publicScene(scene)?'。':'。聊到这一幕可发图，dm --asset '+JSON.stringify(d.assetId)+' --album '+JSON.stringify(album)+'。')
+        break
+      case 'appointment':
+        text='留给以后的自己：'+excerpt(d.note,80)+'（'+excerpt(d.target,35)+'，北京时间 '+new Date(d.dueAt+8*3600000).toISOString().slice(0,16).replace('T',' ')+'）'
+        break
+      case 'pocket':
+        if(publicScene(scene)||pocket?.event.itemId!==event.itemId)continue
+        text=pocket.text
+        break
+      case 'haunt':text='我惦记的地方：'+excerpt(d.target,40)+'，'+excerpt(d.note,80);break
+      default:continue
+    }
+    rows.push({event,text,score:contextScore(query,Object.values(d).join(' '))})
+  }
+  return rows.sort((a,b)=>b.score-a.score||b.event.seq-a.event.seq)
 }
 
 export function compileContext(s,options={}){
