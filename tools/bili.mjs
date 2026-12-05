@@ -12,6 +12,8 @@ const map = {
   behavior: ['commands/behavior.mjs', '场景规范 list / read <章节> / reload'],
   stickers: ['commands/stickers.mjs', '表情包目录 list [offset] / get <ID或情绪名>'],
   corpus: ['commands/corpus.mjs', '语料导入、审核队列、按目的取参考与离线划分'],
+  shelf: ['commands/shelf.mjs', '窗台：精选帧转正 / 自我预约 / 改期划掉结案 / 查看（shelf save-frame|appoint|snooze|drop|done|list）'],
+  footprints: ['commands/footprints.mjs', '她的足迹：近 N 天看片/评论/日记/窗台（--json|--today|--todo|--write）'],
   life: ['commands/life.mjs', 'pause / resume；记忆、偏好提案、线程、草稿、归档与自主活动'],
   expression: ['commands/life.mjs', 'expression-plan / prepare / revise / finalize / discard'],
   traffic: ['commands/traffic.mjs', '请求保护状态 / 人工核查后恢复'],
