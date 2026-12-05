@@ -4,8 +4,9 @@ import {lifecycleView,lifecycleDefaults,validateTemporal,migrateLifecycle} from 
 import crypto from 'node:crypto'
 import {formationDiagnostic} from './formation-diagnostic.mjs'
 import {contextScore} from './context-relevance.mjs'
+import {reconcilePocketTurn} from './pocket.mjs'
 import {createShelfStore} from './shelf-store.mjs'
-import {refreshEvolutionIndex,indexedOldSelf,digest,visible,applicable,SCENES,validatePolicy} from './memory-context.mjs'
+import {refreshEvolutionIndex,indexedOldSelf,shelfContextRows,digest,visible,applicable,SCENES,validatePolicy} from './memory-context.mjs'
 
 export const selfAction=e=>e?.kind==='sent'&&e.origin==='tool'&&['apiAccepted','visibilityConfirmed'].includes(e.phase)&&!!String(e.receipt??'').trim()
 const selfKey=e=>'sent:'+e.channel+':'+e.target+':'+e.receipt
@@ -510,8 +511,10 @@ export function attachCognition(api,{event,account,owner,cfg}){
     async captureContext(taskId,query,scene,sessionId,{excludeEventIds=[],sessionRole,migrateFailedLegacy=false}={}){
       if(!Array.isArray(excludeEventIds)||excludeEventIds.length>100||excludeEventIds.some(x=>typeof x!=='string'))throw Error('上下文排除来源无效')
       if(sessionRole==='browse-main'&&scene!=='public-recommendation')throw Error('浏览上下文必须为公开范围')
-      let removedSources,shelfPaused
-      const snapshot=await tx(s=>{removedSources=new Set(s.cognition?.deletedIds??[]);shelfPaused=s.settings.paused;const c=cognitiveState(s),snapshot=api.compileSnapshot(s,query,scene,{excludeEventIds}),trace={taskId,at:now(),scene,sessionId,sessionRole,allowedExpressionScenes:sessionRole==='browse-main'?['public-comment','private-recommendation']:undefined,contextId:snapshot.contextId,memoryRevision:s.settings.memoryRevision??0,policyRevision:snapshot.policyRevision,permissionVersion:snapshot.permissionVersion,refs:snapshot.segments.flatMap(x=>x.refs),budget:snapshot.budget,omitted:snapshot.omitted,stage:'prepared'}
+      let removedSources,shelfPaused,turnEvents
+      const snapshot=await tx(s=>{removedSources=new Set(s.cognition?.deletedIds??[]);shelfPaused=s.settings.paused;
+        if(scene==='private-reply'||scene==='private-recommendation')turnEvents=s.events.filter(e=>e.at>=now()-4*DAY&&['dm','bili-dm'].includes(e.channel)&&!removedSources.has(e.id))
+        const c=cognitiveState(s),snapshot=api.compileSnapshot(s,query,scene,{excludeEventIds,limit:Math.min(6000,cfg.memoryChars)}),trace={taskId,at:now(),scene,sessionId,sessionRole,allowedExpressionScenes:sessionRole==='browse-main'?['public-comment','private-recommendation']:undefined,contextId:snapshot.contextId,memoryRevision:s.settings.memoryRevision??0,policyRevision:snapshot.policyRevision,permissionVersion:snapshot.permissionVersion,refs:snapshot.segments.flatMap(x=>x.refs),budget:snapshot.budget,omitted:snapshot.omitted,stage:'prepared'}
         const previous=c.traces.findLast(t=>t.taskId===taskId)
         const migrated=previous&&previous.scene!==scene&&migrateFailedLegacy&&sessionRole==='browse-main'&&scene==='public-recommendation'&&previous.scene==='private-recommendation'
         if(previous&&previous.scene!==scene&&!migrated)throw Error('任务场景不能变更')
@@ -522,11 +525,11 @@ export function attachCognition(api,{event,account,owner,cfg}){
       if(!shelf || snapshot.blocked || !cfg.enabled || cfg.paused || shelfPaused)return snapshot
       const refs=[],segments=[...snapshot.segments]
       let used=snapshot.budget.used
-      const rows=shelf.readView({scene}).items.reverse()
-      for(const e of rows){
+      let view=shelf.readView({scene})
+      if(turnEvents&&await reconcilePocketTurn(api,view.items,turnEvents))view=shelf.readView({scene})
+      const items=view.items.filter(e=>!e.sourceRefs.some(id=>excludeEventIds.includes(id)||removedSources.has(id)))
+      for(const {event:e,text} of shelfContextRows(items,query??'',now(),api.dir,scene)){
         if(refs.length>=3)break
-        if(e.sourceRefs.some(id=>excludeEventIds.includes(id)||removedSources.has(id)))continue
-        const text='窗台资料 '+JSON.stringify({kind:e.kind,data:e.data})
         const cost=Array.from(text).length+1
         if(used+cost>snapshot.budget.limit)continue
         const ref={namespace:'shelf',id:e.itemId,version:e.itemVersion,eventId:e.eventId}
