@@ -26,8 +26,11 @@ import { dshPath } from '../lib/paths.mjs'
 
 let FFMPEG
 try { FFMPEG = requireFfmpeg() } catch (e) { console.error(String(e.message)); process.exit(2) }
+const rawArgs = process.argv.slice(2)
+const KEEP_FRAMES = rawArgs.includes('--keep-frames')
+const watchArgs = rawArgs.filter((arg) => arg !== '--keep-frames')
 let parsed
-try { parsed = watchOptions(process.argv.slice(2), dshPath('shots','video')) } catch(e) { console.error(e.message); process.exit(2) }
+try { parsed = watchOptions(watchArgs, dshPath('shots','video')) } catch(e) { console.error(e.message); process.exit(2) }
 const {bvid,grid,outDir,tile:TILE} = parsed
 if (!bvid) { console.error('用法: node bili-watch.mjs <BV号> [列x行=3x3] [outDir] [--from 8:10] [--to 10:00] [--full-download] [--refresh] [--uniform] [--tile 720]'); process.exit(2) }
 const [cols, rows] = grid.split('x').map(Number)
@@ -182,6 +185,15 @@ try {
   if (fs.existsSync(subs)) console.log(`SUBS:  ${subs}\n（同一批帧的底部字幕带，竖排 ${N} 条）`)
 } catch {
   console.log('（字幕条版生成失败，忽略——不影响 SHEET）')
+}
+if (KEEP_FRAMES) {
+  for (let i = 0; i < N; i += 1) {
+    const source = path.join(tmp, 'f' + String(i).padStart(2, '0') + '.jpg')
+    if (!fs.existsSync(source)) continue
+    const dest = path.join(outDir, bvid + '-' + stamp + '-f' + String(i + 1).padStart(2, '0') + '.jpg')
+    fs.copyFileSync(source, dest)
+    console.log('FRAME: ' + dest + ' time=' + Number(times[i]).toFixed(3))
+  }
 }
 fs.rmSync(tmp, { recursive: true, force: true })
 if (!segmented) console.log(`（原片留着: ${mp4}；换参数重抽不必重新下载。加 --uniform 可强制等间隔）`)
