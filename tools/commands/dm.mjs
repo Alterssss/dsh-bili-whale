@@ -79,8 +79,8 @@ if (SHARE && !STATUS) {
   try { validateShare(config(), opt) } catch (e) { console.error(e.message); process.exit(2) }
 }
 if (!PIC && typeof opt.asset === 'string' && opt.asset) {
-  const album = String(opt.album ?? '').trim()
-  if (!album) { console.error('--asset 需要同时给 --album <账号相册根目录>'); process.exit(2) }
+  let album = String(opt.album ?? '').trim()
+  if (!album) { try { album = lifeStore(config()).dir } catch (e) { console.error('--asset 需要 --album，且当前 life.dir 不可用：' + e.message); process.exit(2) } }
   try { PIC = resolveDmPicture({ root: album, assetId: opt.asset }).path }
   catch (e) { console.error('--asset 无法解析：' + e.message); process.exit(2) }
 }
