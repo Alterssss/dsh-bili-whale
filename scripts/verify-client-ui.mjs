@@ -84,9 +84,11 @@ function text(node) {
 const exportNeedle = '    exports.apply = apply;'
 assert.ok(source.includes(exportNeedle), 'client.js 导出形状已变化，无法注入离线测试入口')
 const instrumented = source.replace(exportNeedle,
-  '    window.__clientTest = { FIELDS, Row, LifePanel, PendingEditor, setPath };\n' + exportNeedle)
+  '    window.__clientTest = { FIELDS, Row, LifePanel, PendingEditor, BiliWhaleSection, setPath };\n' + exportNeedle)
 let definition
 const requests = []
+const settingsPosts = []
+let settingsConfig = {}
 const window = { __ModuleLoader__: { load: value => { definition = value } } }
 const lifeState = () => ({
   paused: false, events: 30, archives: 1, pending: [], proposals: [], memories: [], threads: [],
@@ -96,6 +98,15 @@ let learningReply = () => ({ ok: true, result: { worker: { status: 'idle', stage
 let freshReply = async () => { throw Error('UNEXPECTED_FRESH_NOW') }
 const fetch = async (url, options = {}) => {
   requests.push({ url, options })
+  if (url === '/dsh-bili/api/settings') {
+    if (options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      settingsPosts.push(body)
+      return { ok: true, json: async () => ({ ok: true, config: body.config, configPath: '/offline/virtual-config.json' }) }
+    }
+    return { ok: true, json: async () => ({ ok: true, config: settingsConfig }) }
+  }
+  if (url === '/dsh-bili/api/persona') return { ok: true, json: async () => ({ ok: true, text: '', bytes: 0 }) }
   if (url === '/dsh-bili/api/pending') {
     return { ok: true, json: async () => ({ ok: true, items: [{ id: 'draft-1', who: '离线主人', message: '待审回复', at: '2026-12-03T00:00:00.000Z' }] }) }
   }
@@ -109,13 +120,19 @@ const fetch = async (url, options = {}) => {
   if (url === '/dsh-bili/api/learning/fresh-now') return freshReply(url, options)
   throw Error('NETWORK_FORBIDDEN: ' + url)
 }
+const document = {
+  baseURI: 'https://offline.invalid/',
+  getElementById: () => null,
+  createElement: tag => ({ tag }),
+  head: { appendChild() {} },
+}
 vm.runInNewContext(instrumented, {
-  window, document: { baseURI: 'https://offline.invalid/' }, URL, fetch, console,
+  window, document, URL, fetch, console,
   setInterval: () => 1, clearInterval: () => {}, setTimeout, clearTimeout,
 }, { filename: file })
 assert.ok(definition?.factory)
 definition.factory(name => { assert.equal(name, 'react'); return React })
-const { FIELDS, Row, LifePanel, PendingEditor, setPath } = window.__clientTest
+const { FIELDS, Row, LifePanel, PendingEditor, BiliWhaleSection, setPath } = window.__clientTest
 
 const pending = renderer(PendingEditor, {})
 pending.render()
@@ -147,6 +164,35 @@ function publicCommentRow(cfg) {
   return { box: boxes[0], writes }
 }
 const plain = value => JSON.parse(JSON.stringify(value))
+
+assert.ok(!FIELDS.some(f => f.path.join('.') === 'diary.push'), '字段清单仍绑定 diary.push')
+assert.ok(!source.includes('推送新写的公开日记'))
+assert.ok(!source.includes('发送公开日记原文'))
+assert.ok(!source.includes('group("日记与推送")'), '空日记推送分组仍被挂载')
+settingsConfig = {
+  diary: { enabled: true, push: true, legacyMode: 'keep' },
+  notify: { type: 'dm', diaryPush: false, futureOptions: { retry: 2 } },
+  night: { windows: [{ wakes: 2 }], maxWakesPerDay: 2 },
+  life: { autonomy: true },
+  legacyTopLevel: { keep: ['yes', 42] },
+}
+const settingsView = renderer(BiliWhaleSection, {})
+settingsView.render()
+await settingsView.runEffects()
+settingsView.render()
+const settingRows = findAll(settingsView.tree, node => node.type === Row)
+assert.ok(settingRows.length > 0)
+assert.ok(settingRows.every(node => node.props.f.path.join('.') !== 'diary.push'), '设置页仍渲染 diary.push 行')
+const saveSettings = findAll(settingsView.tree, node => node.type === 'button' && text(node) === '保存')[0]
+assert.ok(saveSettings, '未找到保存按钮')
+await saveSettings.props.onClick()
+settingsView.render()
+assert.equal(settingsPosts.length, 1)
+assert.deepEqual(plain(settingsPosts[0].config), plain(settingsConfig), '保存旧配置时删除或改写了既有字段')
+assert.ok(text(settingsView.tree).includes('✓ 已保存'))
+assert.ok(!text(settingsView.tree).includes('保存失败'))
+pass('日记推送开关、旧文案与空分组移除；旧 diary.push 及未知字段原样保存')
+
 let row = publicCommentRow({})
 assert.equal(row.box.props.checked, false, '缺省 life.publicComment=true 时必须不勾选')
 row.box.props.onChange({ target: { checked: true } })
