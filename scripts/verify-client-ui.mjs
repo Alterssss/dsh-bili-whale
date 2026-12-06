@@ -218,6 +218,27 @@ regularBox.props.onChange({ target: { checked: true } })
 assert.deepEqual(plain(regularWrites), [{ path: ['chat', 'dynamic'], value: true }])
 pass('普通开关仍保持正向读写，不受反向开关影响')
 
+const followups = FIELDS.filter(f => f.path.join('.') === 'chat.followup')
+assert.equal(followups.length, 1, 'chat.followup 开关数量不是 1')
+assert.equal(FIELDS.filter(f => f.label.includes('补话')).length, 1, '设置页出现重复补话开关')
+const followup = followups[0]
+assert.equal(followup.label, '聊完后补话')
+assert.equal(followup.kind, 'switch')
+assert.equal(followup.defaultValue, undefined, '聊天补话默认行为被改动')
+for (const expected of ['10–25 分钟', '当前私信上下文', '有话头', '没话头安静结束', '每日上限', '23:00–09:00', '夜间静默']) {
+  assert.ok(followup.hint.includes(expected), `新版补话说明缺少：${expected}`)
+}
+assert.ok(!source.includes('回复后几分钟内可再发一条私信'))
+assert.ok(!/30\s*秒\s*[–—-]\s*5\s*分钟/.test(source), '仍残留旧后台补话时间措辞')
+const followupWrites = []
+const followupView = renderer(Row, { f: followup, cfg: {}, set: (path, value) => followupWrites.push({ path, value }) })
+followupView.render()
+const followupBox = findAll(followupView.tree, node => node.type === 'input' && node.props['aria-label'] === followup.label)[0]
+assert.equal(followupBox.props.checked, false)
+followupBox.props.onChange({ target: { checked: true } })
+assert.deepEqual(plain(followupWrites), [{ path: ['chat', 'followup'], value: true }])
+pass('聊天补话唯一开关、原键与默认行为不变，新版热会话说明无旧措辞')
+
 async function renderLifePanel() {
   const view = renderer(LifePanel, {})
   view.render()
