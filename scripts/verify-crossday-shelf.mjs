@@ -7,6 +7,7 @@ import path from 'node:path'
 import { createSelfSchedule, parseWhen, SELF_SCHEDULE_LIMITS } from '../lib/self-schedule.js'
 import { buildFootprints, formatCompact, writeFootprints } from '../lib/footprints.js'
 import { promoteFrame, resolveFrameAsset, cleanupFrameAlbum } from '../tools/lib/video-frames.mjs'
+import { stickerHint } from '../tools/lib/stickers.mjs'
 
 let pass = 0, fail = 0
 const check = (name, ok, detail = '') => {
@@ -144,6 +145,23 @@ let asset, first
   check('自唤醒/回声使用合法 private-main 角色', !/sessionRole: 'private-reply'/.test(src('../lib/scheduler.js')) && /sessionRole: 'private-main'/.test(src('../lib/scheduler.js')))
   check('listenTick 评论回声分流', src('../lib/scheduler.js').includes('reviewCommentEcho') && src('../lib/scheduler.js').includes('echoHits'))
   check('session-delivery 识别 self', src('../lib/session-delivery.js').includes("bili-whale-self:')?'self'"))
+}
+
+// stickerHint 动态目录：缺失静默、存在时带数量与可执行命令
+{
+  check('stickerHint 缺失目录静默', stickerHint({ root: path.join(dir, 'stickers-missing') }) === '')
+  const sroot = path.join(dir, 'stickers-ok')
+  fs.mkdirSync(sroot, { recursive: true })
+  fs.writeFileSync(path.join(sroot, 'index.json'), JSON.stringify({ stickers: [
+    { cn: '开心', mood: 'happy', path: 'a.png' },
+    { cn: '无语', mood: 'awkward', path: 'b.png' },
+  ] }))
+  const hint = stickerHint({ root: sroot })
+  check('stickerHint 动态数量与命令', hint.includes('2 张') && hint.includes('stickers list') && hint.includes('stickers get') && hint.includes('dm --pic'))
+  const pr = fs.readFileSync(new URL('../behavior/private-reply.md', import.meta.url), 'utf8')
+  check('private-reply 不再写死数量且分清 --pic/--asset', !/\b(?:44|42) 张\b/.test(pr) && pr.includes('stickers list') && pr.includes('stickers get') && pr.includes('dm --pic') && pr.includes('dm --asset'))
+  const sch = fs.readFileSync(new URL('../lib/scheduler.js', import.meta.url), 'utf8')
+  check('普通私信注入 stickerHint', sch.includes('dmStickers=stickerHint()') && sch.includes("dmStickers ? ['', dmStickers]"))
 }
 
 fs.rmSync(dir, { recursive: true, force: true })
