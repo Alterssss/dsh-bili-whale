@@ -83,6 +83,9 @@ const children = node => node?.props?.children ?? []
 const now = Date.parse('2026-12-05T04:00:00.000Z')
 const todayAt = Date.parse('2026-12-05T01:00:00.000Z')
 const yesterdayAt = Date.parse('2026-12-04T01:00:00.000Z')
+let clockNow = now
+class OfflineDate extends Date { static now() { return clockNow } }
+const localRefreshLabel = () => `最近刷新 ${new Date(clockNow).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`
 const assetId = '0123456789abcdef'
 const bv = 'BV1xx411c7XX'
 const full = {
@@ -99,6 +102,8 @@ const full = {
     haunts: [{ itemId: 'haunt-1', note: '街角旧书店', target: '/home/secret/haunt' }],
   },
   videos: [{
+    at: todayAt - 5 * 3600000, title: '凌晨看过的片子', eventId: 'event-dawn',
+  }, {
     at: todayAt, bv, title: '<img src=x onerror=alert(2)> 今天的片子', url: `https://www.bilibili.com/video/${bv}`,
     eventId: 'event-video-secret', visibility: 'private', path: '/home/secret/video.json',
   }, {
@@ -134,7 +139,7 @@ const instrumented = source.replace(exportNeedle, '    window.__footprintsTest =
 let definition
 const window = { __ModuleLoader__: { load: value => { definition = value } } }
 vm.runInNewContext(instrumented, {
-  window, document: { baseURI: 'https://offline.invalid/' }, URL, fetch, console,
+  window, document: { baseURI: 'https://offline.invalid/' }, URL, Date: OfflineDate, fetch, console,
   setTimeout, clearTimeout, setInterval: () => { throw Error('POLLING_FORBIDDEN') }, clearInterval: () => {},
 }, { filename: file })
 assert.ok(definition?.factory)
@@ -148,6 +153,7 @@ async function renderPanel() {
 }
 
 const fullView = await renderPanel()
+const refreshTime = view => findAll(view.tree, node => node.props?.['data-testid'] === 'footprints-refresh-time')[0]
 assert.equal(requests.length, 1)
 assert.equal(requests[0].options.headers.accept, 'application/json')
 assert.ok(findAll(fullView.tree, node => node.props?.['data-testid'] === 'footprints-panel').length === 1)
@@ -157,7 +163,21 @@ for (const expected of ['窗台', '今天与昨天', '这格窗影最好看', '�
 }
 assert.ok(findAll(fullView.tree, node => node.type === 'section' && node.props['aria-label'] === '窗台').length === 1)
 assert.ok(findAll(fullView.tree, node => node.type === 'section' && node.props['aria-label'] === '今天与昨天').length === 1)
-pass('完整窗台、四类物件、今天 / 昨天分组与生活化足迹流')
+assert.ok(refreshTime(fullView), '首次加载成功后未显示最近刷新时间')
+assert.equal(text(refreshTime(fullView)), localRefreshLabel())
+pass('完整窗台、四类物件、今天 / 昨天分组、生活化足迹流与首次刷新时间')
+
+const days = findAll(fullView.tree, node => node.props?.className === 'blw-footprint-day')
+assert.equal(days.length, 2)
+assert.equal(text(children(days[0])[0]), '今天')
+assert.equal(text(children(days[1])[0]), '昨天')
+const todayEntries = findAll(days[0], node => node.props?.className === 'blw-footprint-entry').map(text)
+assert.equal(todayEntries.length, 4)
+assert.ok(todayEntries[0].includes('今天留了一页'), '最新日记没有位于今天顶部')
+assert.ok(todayEntries[1].includes('一条原评'), '较新的评论顺序错误')
+assert.ok(todayEntries[2].includes('今天的片子'), '较早的视频顺序错误')
+assert.ok(todayEntries[3].includes('凌晨看过的片子'), '凌晨记录没有沉到当天底部')
+pass('日期保持倒序，同一天内日记 / 评论 / 视频按最新在前排列')
 
 const images = findAll(fullView.tree, node => node.type === 'img')
 assert.equal(images.length, 1)
@@ -192,7 +212,9 @@ const audits = findAll(fullView.tree, node => node.props?.className === 'blw-foo
 assert.ok(audits.length >= 4)
 assert.ok(audits.every(node => node.props.open === false))
 assert.ok(!text(fullView.tree).includes('event-video-secret'))
-const firstSummary = children(audits[0]).find(node => node.type === 'summary')
+const videoEntry = findAll(fullView.tree, node => node.props?.className === 'blw-footprint-entry').find(node => text(node).includes('今天的片子'))
+const videoAudit = findAll(videoEntry, node => node.props?.className === 'blw-footprint-audit')[0]
+const firstSummary = children(videoAudit).find(node => node.type === 'summary')
 firstSummary.props.onClick({ preventDefault() {} })
 fullView.render()
 const opened = findAll(fullView.tree, node => node.props?.className === 'blw-footprint-audit' && node.props.open)[0]
@@ -233,14 +255,19 @@ pass('损坏日期字段不会导致面板崩溃')
 mode = 'full'
 const refreshView = await renderPanel()
 const beforeRefresh = requests.length
+const beforeRefreshLabel = text(refreshTime(refreshView))
 const refresh = findAll(refreshView.tree, node => node.type === 'button' && text(node) === '刷新足迹')[0]
 assert.ok(refresh)
+clockNow = now + 47 * 60000
 await refresh.props.onClick()
 refreshView.render()
 assert.equal(requests.length, beforeRefresh + 1)
+assert.match(text(refreshTime(refreshView)), /^最近刷新 \d{2}:\d{2}$/)
+assert.equal(text(refreshTime(refreshView)), localRefreshLabel())
+assert.notEqual(text(refreshTime(refreshView)), beforeRefreshLabel, '手动刷新成功后时间提示没有更新')
 await new Promise(resolve => setTimeout(resolve, 20))
 assert.equal(requests.length, beforeRefresh + 1, '等待后发生了额外界面轮询')
 assert.ok(requests.every(request => request.url === '/dsh-bili/api/footprints?days=7'))
-pass('手动刷新只请求固定只读端点，不产生后台轮询')
+pass('手动刷新更新本地 24 小时制时间提示，只请求固定只读端点且不轮询')
 
 console.log(`FOOTPRINTS UI PASS: ${checks} groups; network forbidden; no real files, paths or credentials read`)
