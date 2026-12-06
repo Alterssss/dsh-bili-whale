@@ -168,3 +168,17 @@ try{
   fs.renameSync=rename;fs.writeFileSync=write
   fs.rmSync(root,{recursive:true,force:true})
 }
+
+
+// 3E wiring: afterglow channel isolation + private-main/stickerHint delivery args.
+{
+  const delivery=fs.readFileSync(new URL('../lib/session-delivery.js', import.meta.url), 'utf8')
+  const scheduler=fs.readFileSync(new URL('../lib/scheduler.js', import.meta.url), 'utf8')
+  assert.ok(delivery.includes("bili-whale-afterglow:") && delivery.includes("'afterglow'"), 'session-delivery 未识别 afterglow 频道')
+  assert.ok(scheduler.includes("bili-whale-afterglow:"), 'scheduler 缺少 afterglow requestId')
+  assert.ok(scheduler.includes("await afterglowTick()"), 'tick 未挂 afterglowTick')
+  assert.ok(scheduler.includes("skipFollowup:true"), 'affect-worker 未跳过旧 followup')
+  assert.ok(scheduler.includes("memoryScene:'private-reply'") && scheduler.includes("sessionRole:'private-main'"), 'afterglow 投递未使用 private-main/private-reply')
+  assert.ok(scheduler.includes("stickerHint()"), 'afterglow prompt 未注入 stickerHint')
+  console.log('PASS afterglow channel isolation, private-main/private-reply delivery and stickerHint wiring')
+}
