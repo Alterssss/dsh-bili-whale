@@ -131,6 +131,8 @@ let asset, first
   const src = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')
   check('index 暴露 footprints 路由', src('../lib/index.js').includes('/dsh-bili/api/footprints') && src('../lib/index.js').includes('buildFootprints'))
   check('index 暴露 frames 路由 + 400/404', src('../lib/index.js').includes('/dsh-bili/api/frames') && !src('../lib/index.js').includes('/dsh-bili/api/frames/') && src('../lib/index.js').includes('bad ? 400 : 404'))
+  check('public-comment 强制 direct', fs.readFileSync(new URL('../tools/lib/expression.mjs', import.meta.url), 'utf8').includes('modeForPrompt'))
+  { const pc=fs.readFileSync(new URL('../behavior/public-comment.md', import.meta.url), 'utf8'); check('公开评论纯路人版', pc.includes('彻底收起猫设口癖') && !pc.includes('真人评论中位数')) }
   check('私信提示词含 appoint 与指着画面', fs.readFileSync(new URL('../behavior/private-reply.md', import.meta.url), 'utf8').includes('shelf appoint --when') && fs.readFileSync(new URL('../behavior/private-reply.md', import.meta.url), 'utf8').includes('不要报片名'))
   check('看片提示词含画面细节与不报出处', fs.readFileSync(new URL('../behavior/browse.md', import.meta.url), 'utf8').includes('画面本身') && fs.readFileSync(new URL('../behavior/browse.md', import.meta.url), 'utf8').includes('默认不报片名'))
   check('shelf pocket-add 接线', fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('addPocketPhrase') && fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('pocket-add'))
