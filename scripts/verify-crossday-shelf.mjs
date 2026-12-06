@@ -147,6 +147,16 @@ let asset, first
   check('session-delivery 识别 self', src('../lib/session-delivery.js').includes("bili-whale-self:')?'self'"))
 }
 
+// 3F 提示词瘦身：重复句不回流，公屏场景优先半句存在
+{
+  const sch=fs.readFileSync(new URL("../lib/scheduler.js", import.meta.url), "utf8"),sd=fs.readFileSync(new URL("../lib/session-delivery.js", import.meta.url), "utf8")
+  check("dm 不再硬编码 dm-batch 详细用法", !sch.includes("dm-batch --file <文件> --task <本次taskId>"))
+  check("dm 不再硬编码含糊条件澄清", !sch.includes("含糊条件先澄清，单次要求不固化"))
+  check("wake 不再硬编码 comment-digest/life reflect", !sch.includes("结尾 comment-digest --hours 24；特殊感想可life reflect"))
+  check("browse 在 via=comment 时跳过 private-recommendation", sd.includes("String(cfg.share?.via??'dm')==='comment'?[]:['private-recommendation']"))
+  check("common 场景规则优先半句", fs.readFileSync(new URL("../behavior/common.md", import.meta.url), "utf8").includes("具体场景（如公屏）另有风格规则时以场景规则为准"))
+}
+
 // stickerHint 动态目录：缺失静默、存在时带数量与可执行命令
 {
   check('stickerHint 缺失目录静默', stickerHint({ root: path.join(dir, 'stickers-missing') }) === '')
@@ -161,7 +171,7 @@ let asset, first
   const pr = fs.readFileSync(new URL('../behavior/private-reply.md', import.meta.url), 'utf8')
   check('private-reply 不再写死数量且分清 --pic/--asset', !/\b(?:44|42) 张\b/.test(pr) && pr.includes('stickers list') && pr.includes('stickers get') && pr.includes('dm --pic') && pr.includes('dm --asset'))
   const sch = fs.readFileSync(new URL('../lib/scheduler.js', import.meta.url), 'utf8')
-  check('普通私信注入 stickerHint', sch.includes('dmStickers=stickerHint()') && sch.includes("dmStickers ? ['', dmStickers]"))
+  check('普通私信注入 stickerHint', sch.includes("dmStickers=hint?hint.split('。')[0]:''") && sch.includes("dmStickers ? ['', dmStickers]"))
 }
 
 fs.rmSync(dir, { recursive: true, force: true })
