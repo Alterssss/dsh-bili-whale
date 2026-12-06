@@ -135,6 +135,7 @@ let asset, first
   check('footprints frame thumbUrl 契约', globalThis.__crossdayFp.shelf.frames[0].thumbUrl === '/dsh-bili/api/frames/' + asset.assetId)
   check('footprints echoes 数组', Array.isArray(globalThis.__crossdayFp.echoes))
   check('bili.mjs 挂载 shelf/footprints', src('../tools/bili.mjs').includes('commands/shelf.mjs') && src('../tools/bili.mjs').includes('commands/footprints.mjs'))
+  check('足迹命令支持裸词与全角斜杠', src('../lib/scheduler.js').includes('0xFF0F') && src('../lib/scheduler.js').includes('?足迹'))
   check('scheduler 有 self channel + /足迹', src('../lib/scheduler.js').includes('bili-whale-self:') && src('../lib/scheduler.js').includes('dm-footprints')) 
   check('自唤醒/回声使用合法 private-main 角色', !/sessionRole: 'private-reply'/.test(src('../lib/scheduler.js')) && /sessionRole: 'private-main'/.test(src('../lib/scheduler.js')))
   check('listenTick 评论回声分流', src('../lib/scheduler.js').includes('reviewCommentEcho') && src('../lib/scheduler.js').includes('echoHits'))
