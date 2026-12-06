@@ -130,7 +130,7 @@ let asset, first
 {
   const src = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8')
   check('index 暴露 footprints 路由', src('../lib/index.js').includes('/dsh-bili/api/footprints') && src('../lib/index.js').includes('buildFootprints'))
-  check('index 暴露 frames 路由 + 400/404', src('../lib/index.js').includes('/dsh-bili/api/frames/') && src('../lib/index.js').includes('bad ? 400 : 404'))
+  check('index 暴露 frames 路由 + 400/404', src('../lib/index.js').includes('/dsh-bili/api/frames') && !src('../lib/index.js').includes('/dsh-bili/api/frames/') && src('../lib/index.js').includes('bad ? 400 : 404'))
   check('shelf pocket-add 接线', fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('addPocketPhrase') && fs.readFileSync(new URL('../tools/commands/shelf.mjs', import.meta.url), 'utf8').includes('pocket-add'))
   check('footprints frame thumbUrl 契约', globalThis.__crossdayFp.shelf.frames[0].thumbUrl === '/dsh-bili/api/frames/' + asset.assetId)
   check('footprints echoes 数组', Array.isArray(globalThis.__crossdayFp.echoes))
