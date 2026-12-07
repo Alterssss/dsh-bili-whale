@@ -42,7 +42,7 @@
 ### 有界记忆渲染脱水（3H）
 
 - 仅精简发送给模型的 `pattern` / `understanding` 投影，保留 `id/version/type/subject/text/scope/status/epistemic`，剥离 `appliesTo/doThis/falsifiedBy/alternatives/authority/sourceCount` 等审计字段。
-- 旧角色自称的自我理解不再进入提示词，通用代码不内置特定角色称呼；相关本机旧记忆按运行态单独清理，不删除或改写磁盘旧记忆。
+- `pattern` / `understanding` 仅向模型投影结论摘要与定位 ID，剥离审计字段；通用代码不内置特定角色称呼，旧记忆清理属于运行态操作，不随仓库分发或删除磁盘原文。
 - 磁盘原始记忆、`sourceIds`、反证和引用保持不变，无需记忆迁移；召回、审计与来源核对仍读取原始数据。
 - `recentOutbound` 与 `currentExchange` 的相同文本只保留最新一条，工作段去掉多余 `phase` 包装，减少重复上下文。
 

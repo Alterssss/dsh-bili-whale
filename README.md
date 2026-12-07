@@ -219,7 +219,7 @@ node tools/bili.mjs shelf drop <itemId>
 - **主动草稿回退**：cat-draft 的 edit 阶段预算为 8000 tokens；编辑截断、非法 JSON 或字段无效时回退 generate 原文，仍须通过覆盖核对才发送
 - **Windows 写入恢复**：affect claim 的 checkpoint 重命名遇 `EPERM` 时进行三次短退避重试（50 / 150 / 400ms），事务不重放；持续占用会明确报 `AFFECT_CLAIM_RETRY_EXHAUSTED`
 - **覆盖核对**：评论真的讲到了这个话题，才把它结算为已表达；没讲到会退回并延迟
-- **有界记忆渲染**：发送给模型的 `pattern` / `understanding` 投影只保留 `id/version/type/subject/text/scope/status/epistemic`，剥离审计字段；旧角色自称的自我理解不再进入提示词，通用代码不内置特定角色称呼。磁盘原始记忆与来源事件保留。
+- **有界记忆渲染**：发送给模型的 `pattern` / `understanding` 投影只保留 `id/version/type/subject/text/scope/status/epistemic`，剥离审计字段；通用代码不内置特定角色称呼，旧记忆清理属于运行态数据操作，不随通用仓库分发。磁盘原始记忆与来源事件保留。
 - **重复上下文去重**：`recentOutbound` 与 `currentExchange` 的相同文本只保留最新一条，工作段去掉多余 `phase` 包装
 - **不做的事**：无素材就不发、判断不了就不说、不为了产出硬加分
 
