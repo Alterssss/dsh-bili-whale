@@ -1,3 +1,65 @@
+## 1.1.0（2026-12-07）
+
+从 0.1.x 的自主作息、六路看片与双日记，到 0.2.x 的私信、0.3.x 的收藏与反馈、0.4.x 的自定义人设，再到 1.0.x 的来源记忆、心情 / 分享欲、证据边界与持久化，本版把这些能力收束为可替换角色外观的 B 站陪伴底座。默认示例仍是「鲸鱼」，但名字、称呼、自称、人设与表情目录都可替换，不局限于单一角色。
+
+「活人感」仍指有来源地记、允许沉默、表达有边界，不是冒充真人；公开互动的 AI 辅助运营披露建议保持不变。
+
+### 通用角色与陪伴底座
+
+- README 重新梳理 0.1.x → 1.1.0 的演进与定位：人设文件继续支持 `BILI_WHALE_PERSONA`，多实例可分别指定；内置表情只是默认素材，运行时 `~/.bili-ai/stickers/` 的 `index.json` 与图片可替换、扩充。
+- 普通私信与聊后余温都可读取动态表情目录，不再把可用数量写死为 42；表情可配可不配，短气泡也可以只配一张。
+
+### 窗台、相册与跨日足迹
+
+- 新增独立 shelf 事件存储与旧我版本投影，支持单轮 formation 恢复和更短证据摘录；原始事件与版本链保留，足迹只是只读视图。
+- 新增单帧相册与稳定 `assetId`，精选帧通过 `shelf save-frame` 转正，发送使用 `dm --asset <assetId>`；路径越界会被拦截，滚动清理保护预约引用帧。
+- 抽帧分为短片整片、长片分段、超长默认跳过三档；单轮预算 120 秒、单帧超时 8 秒，并清理残留目录。
+- 新增自我预约：最多 3 个活跃槽、每日最多 2 次、两次至少间隔 60 分钟，支持 `appoint` / `snooze` / `drop` / `done` / `list`。
+- 新增新鲜话口袋：短句绑定来源回执与主人反馈，具有 TTL 与 tombstone；评论回声支持去噪、聚合与私人分享。
+- 新增 `shelf` / `footprints` CLI、只读 DTO 与插件页「她的足迹 / 窗台」：第 1 层展示精选帧、预约、新鲜话与熟店，第 2 层按天展示生活化短足迹，第 3 层按需展开审计详情。
+- 足迹同日条目改为最新在前，并在手动刷新成功后显示本地 `最近刷新 HH:MM`；不增加自动轮询或强制滚屏。
+- 修复 frames 路由尾斜杠导致缩略图 404；足迹命令兼容裸词与全角斜杠。标题、评论、日记与理由均按纯文本渲染，视频 / 评论外链校验 HTTP(S)，接口失败与缺图均有降级。
+
+### 聊后余温与克制留白（3E）
+
+- 新增 `lib/chat-afterglow.js`，沿用唯一 `chat.followup` 开关，不新增第二个开关或配置键。
+- 回复后随机 10–18 分钟回看，25 分钟失效；在当前 `private-main` 私信会话与 `private-reply` 记忆场景里，有话头或想补充时才自然接茬，没话头安静结束，不问「在吗」、不硬开新话题。
+- 支持文字与图片回执；主人新消息作废旧轮次，单飞认领、重启恢复与未知回执先核查，避免重复发送。
+- 两次成功余温至少间隔 45 分钟，受 `chat.dailyMax` 与 23:00–09:00 夜间静默约束；旧 affect followup 路径跳过，久未联系仍保留真实配置。
+
+### 提示词瘦身与表达动作（3F / 3D / 3G）
+
+- 删除私信中重复硬编码的 dm-batch 详细教程、重复澄清句与日记说明，以及唤醒中的固定 `comment-digest` / `life reflect` 教程；通用规则明确具体场景规则优先。
+- `share.via=comment` 时，browse 不再注入 `private-recommendation` 表达场景。本轮只做提示词去重与场景收敛，不削弱权限、发送或审核闸门。
+- 表情动作链路明确为 `stickers list` → `stickers get <ID或情绪名>` → `dm --pic <路径>`；精选帧继续使用独立的 `dm --asset <assetId>`，两种发图方式不混用。
+
+### 主动分享 24 小时新鲜度（3G）
+
+- 主动分享的话题创建时间与来源素材均不得超过 24 小时；新话题有效期由 3 天收紧为 1 天。
+- 话题选择、积压排序与计划复核统一检查新鲜度，过期素材不会因为积压或重试重新进入分享。
+- 公开评论切换为纯路人试跑并强制 `direct` 表达模式，避免把私人分享口吻带进公开场景。
+
+### 有界记忆渲染脱水（3H）
+
+- 仅精简发送给模型的 `pattern` / `understanding` 投影，保留 `id/version/type/subject/text/scope/status/epistemic`，剥离 `appliesTo/doThis/falsifiedBy/alternatives/authority/sourceCount` 等审计字段。
+- 旧角色自称的自我理解不再进入提示词，通用代码不内置特定角色称呼；相关本机旧记忆按运行态单独清理，不删除或改写磁盘旧记忆。
+- 磁盘原始记忆、`sourceIds`、反证和引用保持不变，无需记忆迁移；召回、审计与来源核对仍读取原始数据。
+- `recentOutbound` 与 `currentExchange` 的相同文本只保留最新一条，工作段去掉多余 `phase` 包装，减少重复上下文。
+
+### 私信去噪、通知与设置页
+
+- 评论回声与新鲜话口袋增加去噪、聚合和回执关联，减少相同反馈反复进入私人会话。
+- 设置页移除日记推送开关与过时文案；日记统一从 `whale-diary.md`、`whale-diary-private.md` 或「她的足迹 / 窗台」查看。旧配置残留 `diary.push` 时保存不会报错，也不会破坏其他字段。
+- `notify.commentReceipt` / `roundReport` / `diaryPush` 只有显式为 `true` 才推送，缺省与历史残留值均保持静默。
+- 修复唤醒冷却字段笔误，并补充 affect 截断诊断，便于区分模型输出截断与其他失败。
+
+### 离线回归与升级说明
+
+- 新增 9 套离线回归：`verify-chat-afterglow.mjs`、`verify-crossday-shelf.mjs`、`verify-dm-noise.mjs`、`verify-footprints-ui.mjs`、`verify-frame-capture.mjs`、`verify-memory-dehydrate.mjs`、`verify-old-self-projection.mjs`、`verify-pocket-echo.mjs`、`verify-shelf-store.mjs`。
+- 仓库现共有 35 套离线回归入口，其中 `verify-79-81-85.mjs` 额外需要 ffmpeg；完整清单见 README「开发与贡献」。
+- 升级保留配置、凭据与 `whale-life` 数据，不需要记忆迁移；`chat.followup` 原键沿用，24 小时新鲜度为代码闸门，无需新增配置。
+- 自定义人设继续使用 `BILI_WHALE_PERSONA`；运行时表情目录为 `~/.bili-ai/stickers/`。旧 `diary.push` 可保留在配置文件中，但设置页不再提供推送开关。
+
 ## 1.0.5.1（2026-12-05）
 
 ### 文件持久化底座与抗 Windows 瞬时锁

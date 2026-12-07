@@ -60,8 +60,7 @@ const excerpt=(value,n)=>{const chars=Array.from(String(value??'').replace(/\s+/
 // Prompt-facing projection. The stored memory keeps its audit fields; only the
 // pattern/understanding rows sent to the model are dehydrated.
 export function renderMemoryForPrompt(m,{links=[],selection=null}={}){
-  const legacyText=s=>String(s??'').replace(/本鲸/g,'本喵')
-  const base={id:m.id,version:m.version??1,type:m.type,subject:m.subject??'world',text:legacyText(m.text),scope:m.scope,status:m.status,epistemic:m.epistemic}
+  const base={id:m.id,version:m.version??1,type:m.type,subject:m.subject??'world',text:m.text,scope:m.scope,status:m.status,epistemic:m.epistemic}
   if(m.type==='pattern'||m.type==='understanding')return base
   const row=selection?.find(r=>r.memory.id===m.id)?.view
   return {...base,policy:m.policy,effect:m.effect,
@@ -86,7 +85,7 @@ function evolutionLine(s,m,scene,at,lookup,excluded){
   const fresh=(m.counterEvidenceIds??[]).filter(id=>!(old.counterEvidenceIds??[]).includes(id))
   const evidence=s.events.find(e=>fresh.includes(e.id)&&!denied(e)&&!(e.originEvidenceIds??[]).some(id=>deleted.has(id))&&
     !['revoked','withdrawn','deleted'].includes(e.status)&&visible(e,scene)&&(!e.scope?.scenes||e.scope.scenes.includes(scene))&&e.text)
-  return ('曾觉得「'+excerpt(old.text,21)+'」'+(evidence?'；后来看到「'+excerpt(evidence.text,18)+'」':'')+'；现在觉得「'+excerpt(m.text,21)+'」').replace(/本鲸/g,'本喵')
+  return ('曾觉得「'+excerpt(old.text,21)+'」'+(evidence?'；后来看到「'+excerpt(evidence.text,18)+'」':'')+'；现在觉得「'+excerpt(m.text,21)+'」')
 }
 
 export const digest = value => crypto.createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex')
