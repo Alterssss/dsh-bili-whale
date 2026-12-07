@@ -1,5 +1,7 @@
 # 工具详细索引
 全部入口：node <插件目录>/tools/bili.mjs 命令；当前工作目录已能找到bili.mjs时可省略目录。behavior read <章节>重读规范；behavior reload请求下次投递重载规范，不会重投旧任务。
+窗台与足迹：shelf save-frame|appoint|snooze|drop|done|list；footprints --today|--todo|--json|--write；精选帧发图用 dm --msg … --asset <assetId>（默认回落 life.dir）。
+
 表达：expression prepare 候选.json；字段scene、target、text、taskId、sourceIds/claims，评论另填thread=type:oid:root和parent。expression revise ID 修改.txt最多一次；expression finalize ID取得固定delivery；comment/dm --draft ID --dry，再--go；不合适expression discard ID。requireDraft由本次配置决定，direct只是起草方式。
 公开互动：share.via=comment时，comment --share --auto --reason 原因 --score 分数 --rank 1，并核对真实BV/oid；aiCommentGuard开启时先ai-share sample BV，核对不可信rows后ai-share record BV 文件，只有allowed/insufficient继续。blocked/uncertain不补一次notify变相分享。
 私人互动：share.via=dm时，dm --msg 含BV链接的正文 --share --target BV --reason 原因 --score 分数 --rank 1；只给主人。独白：comment --message 正文并带实际坐标，不加--share、不@主人。全部写操作先--dry再--go，实际额度/偏好/未知发送检查优先，不能从规范推断额外权限。

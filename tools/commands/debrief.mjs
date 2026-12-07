@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
 import { dshPath } from '../lib/paths.mjs'
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
+import { parseFrameLines, frameMode, FRAME_POLICY } from '../lib/video-frames.mjs'
 import { buildDebriefReport, parseFrameOutput } from '../local/report/debrief-data.mjs'
 import { render as renderDefault } from '../local/report/debrief-default.mjs'
 import { loadProfile, checkRequired } from '../local/report/profile.mjs'
@@ -49,6 +50,17 @@ const opt = {}
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i].startsWith('--')) opt[argv[i].slice(2)] = argv[i + 1]?.startsWith('--') ? true : argv[++i] ?? true
 }
+const clockToSec = raw => {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const s = raw.trim()
+  if (/^d+(?:.d+)?$/.test(s)) return Number(s)
+  const m = /^(d+):([0-5]d)(?::([0-5]d))?$/.exec(s)
+  if (!m) return null
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] ?? 0)
+}
+const RANGE_FROM = clockToSec(opt.from)
+const RANGE_TO = clockToSec(opt.to)
+const RANGE_SEC = RANGE_FROM != null && RANGE_TO != null ? RANGE_TO - RANGE_FROM : 0
 const BUCKET = Number(opt.bucket ?? 30)
 const TOP = Number(opt.top ?? 5)
 const GRID = String(opt.grid ?? '3x3')
@@ -195,22 +207,31 @@ try {
 } catch (e) { commentsData = { error: String(e.message) } }
 
 // ── ⑥ 画面抽帧（交给 read_image）──
-let framesData = { enabled: false }
-if (!opt['no-frames']) {
+let framesData = { enabled: false, frames: [] }
+const framePolicy = opt['no-frames'] ? null : frameMode({ duration: dur, rangeSec: RANGE_SEC })
+if (framePolicy?.mode === 'skip') {
+  framesData = { enabled: false, skipped: true, reason: framePolicy.reason, mode: 'skip', frames: [] }
+  console.log(framePolicy.reason === 'window-too-long' ? '（时间窗超过 90s，跳过抽帧；请缩小窗口）' : '（长视频默认不抽帧：先读文字/字幕/热评；要看画面请用 --from/--to 且窗口 ≤90s）')
+}
+if (!opt['no-frames'] && framePolicy.mode !== 'skip') {
   let frameError = null
   let toolLines = []
   let sheet = null
+  let frames = []
+  let frameModeLine = null
+  let frameMs = null
   try {
     // ⚠️ 必须用 fileURLToPath：用 URL.pathname 会把路径里的空格变成 %20（实测踩过）
     const watch = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bili-watch.mjs')
-    // 2026-10-22 修（主人实测撞上）：25 分钟的片子抽帧 ETIMEDOUT ✗
-    //   capture 的默认超时是 120s，而「场景检测空跑 + 下载 + 抽帧」按时长线性长 ✗
-    //   改成按时长算：120s + 每秒视频 1.5s（25 分钟 → 约 40 分钟余量 ✓）
-    const framesTimeout = 120_000 + Math.round((Number(dur ?? 0) || 0) * 1.5) * 1000
-    const out = execFileSync(NODE_EXE, [watch, bvid, GRID, ...(opt.tile !== undefined ? ['--tile', String(opt.tile)] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: framesTimeout })
+    // 2026-12-05 v1.0.6-1C：单条总预算 120s；超时由 bili-watch 自己收口为部分帧，不再把 ETIMEDOUT 抛给 agent
+    const framesTimeout = FRAME_POLICY.frameBudgetMs
+    const out = execFileSync(NODE_EXE, [watch, bvid, GRID, '--keep-frames', ...(opt.tile !== undefined ? ['--tile', String(opt.tile)] : []), ...(RANGE_FROM != null && RANGE_TO != null ? ['--from', String(opt.from), '--to', String(opt.to)] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: framesTimeout })
     const parsed = parseFrameOutput(out)
     toolLines = parsed.toolLines
+    frames = parseFrameLines(out)
     sheet = parsed.sheet
+    frameModeLine = (out.match(/^FRAMES_MODE:\s*(.+)$/m) ?? [])[1]?.trim() ?? null
+    frameMs = Number((out.match(/^FRAMES_MS:\s*(\d+)$/m) ?? [])[1]) || null
   } catch (e) { frameError = String(e.message).slice(0, 200) }
 
   // ── ⑥b 字幕条拼图（--substrip [每N秒]）──────────────────────────────
@@ -238,7 +259,7 @@ if (!opt['no-frames']) {
       }
     } catch (e) { stripData = { enabled: true, error: String(e.message).slice(0, 200), noMp4: false } }
   }
-  framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData }
+  framesData = { enabled: true, error: frameError, toolLines, sheet, strip: stripData, frames, mode: frameModeLine, elapsedMs: frameMs }
 }
 
 // ── 输出层：先产出 report，再交给渲染器逐行 console.log ──────────────

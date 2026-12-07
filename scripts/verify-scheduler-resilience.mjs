@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lateWakePlan, busyReason, createFreshTrigger } from '../lib/scheduler.js'
+import { lateWakePlan, busyReason, createFreshTrigger, activityScheduleAt } from '../lib/scheduler.js'
 import { createFormationWorker } from '../lib/formation-worker.js'
 
 let pass = 0, fail = 0
@@ -84,6 +84,9 @@ const now = 1_800_000_000_000
 
 // ④ 源码接线（静态约定）
 {
+    check('scheduler 不再引用裸 COOLDOWN_MS', !/COOLDOWN_MS/.test(schedulerSrc))
+    check('唤醒后附加活动冷却 8 分钟', activityScheduleAt(1_000_000, 0) === 1_000_000 + 8 * 60_000)
+    check('自主延迟覆盖冷却', activityScheduleAt(1_000_000, 20) === 1_000_000 + 20 * 60_000)
   check('scheduler 记录 late-wake 诊断', schedulerSrc.includes("health.note('late-wake'"))
   check('scheduler 使用 wake-cooldown 原因', schedulerSrc.includes("return 'wake-cooldown'"))
   check('scheduler 暴露 triggerFreshNow', schedulerSrc.includes('triggerFreshNow,'))

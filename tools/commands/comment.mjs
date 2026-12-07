@@ -27,6 +27,7 @@ import { execFileSync } from '../lib/capture.mjs'
 import { execFileSync as recordQuotaSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
+import { notifyEnabled } from '../lib/dm-text.mjs'
 import { validateShare } from '../lib/share-policy.mjs'
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
 
@@ -411,7 +412,7 @@ if (out.code === 0) {
   console.log('[回读] '+visibility.message)
   try{await lifeGuard.store.recordVisibility(String(rpid),visibility)}catch(e){console.log('[回读记录] '+e.message+'；发送成功状态保留，不要重发')}
   // 自主 / 分享型 → **自动报备**（把 AGENTS 里的"约定"落到代码里；后端由 config.notify 决定）
-  if (AUTO || SHARE) {
+  if ((AUTO || SHARE) && notifyEnabled(config(), 'commentReceipt')) {
     try {
       const msg = `[${SHARE ? `分享型·@${String(config().persona?.ownerTitle ?? '').trim() || '主人'}` : '自主发言'}] 评论已发出 rpid=${rpid}\n目标：${bvid ? 'BV:' + bvid : 'oid:' + oid}\n内容：${message.slice(0, 80)}\n可见性：${visibility.message}`
       execFileSync(NODE_EXE,

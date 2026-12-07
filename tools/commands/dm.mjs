@@ -4,6 +4,7 @@ import {dmFromDraft} from '../lib/expression-delivery.mjs'
 import {lifeConfig} from '../lib/life-config.mjs'
 import { guardSend,lifeStore } from '../lib/life-runtime.mjs'
 import { uploadPic, dmContent } from '../lib/upload-pic.mjs'
+import { validateDmPicture, resolveDmPicture } from '../lib/video-frames.mjs'
 import { guardedFetch as fetch } from '../lib/traffic.mjs'
 // 私信（专属通道）—— 2026-10-18 主人定：**三条写死在代码里**
 //   ① **一天只锁定 1 个收信人**（防刷量；对同一个人发多少条不限 ✓）
@@ -73,9 +74,15 @@ const STATUS = !!opt.status
 const MSG = String(opt.msg ?? '').trim()
 // 2026-10-29（取自 PR #45 / DDDMUC）：--pic <路径> 附带一张图（msg_type=2）
 //   dry 阶段只校验路径存在，不上传 ✓（上传本身是写操作）
-const PIC = String(opt.pic ?? '').trim()
+let PIC = String(opt.pic ?? '').trim()
 if (SHARE && !STATUS) {
   try { validateShare(config(), opt) } catch (e) { console.error(e.message); process.exit(2) }
+}
+if (!PIC && typeof opt.asset === 'string' && opt.asset) {
+  let album = String(opt.album ?? '').trim()
+  if (!album) { try { album = lifeStore(config()).dir } catch (e) { console.error('--asset 需要 --album，且当前 life.dir 不可用：' + e.message); process.exit(2) } }
+  try { PIC = resolveDmPicture({ root: album, assetId: opt.asset }).path }
+  catch (e) { console.error('--asset 无法解析：' + e.message); process.exit(2) }
 }
 const CRED = path.join(HOME, '.bili-ai', 'credentials.json')
 const QUOTA = path.join(HOME, '.bili-ai', 'dm-quota.json')
@@ -243,8 +250,8 @@ if (AFFECT_PLAN) {
 let imageHash
 if (PIC) {
   try {
-    const stat = fs.statSync(PIC)
-    if (!stat.isFile() || !stat.size) throw Error('图片必须是非空文件')
+    const checked = validateDmPicture(PIC)
+    PIC = checked.path
     imageHash = crypto.createHash('sha256').update(fs.readFileSync(PIC)).digest('hex')
   } catch (error) { console.error('--pic 无法读取：' + error.message); process.exit(2) }
 }

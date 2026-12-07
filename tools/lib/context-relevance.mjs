@@ -1,6 +1,6 @@
 import {terms} from './memory-index.mjs'
 import {relationTopics} from './memory-relations.mjs'
-const noise=new Set(['主人','本喵','本鲸','喵','你','我','的','了','啊','这个','那个'])
+const noise=new Set(['主人','本喵','喵','你','我','的','了','啊','这个','那个'])
 export function contextTerms(value){return [...new Set([...terms(value),...relationTopics(value)])].filter(x=>!noise.has(x)).slice(0,200)}
 // 2026-10-30：修「记忆永远召回不到」——
 //   terms() 只给中文 bigram（"累 睡" → ["累","睡"]，而记忆正文 → ["人最","最近",…]）

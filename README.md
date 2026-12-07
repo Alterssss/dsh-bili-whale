@@ -1,25 +1,41 @@
-# DSH B 站鲸鱼（dsh-bili-whale）
+# DSH B 站陪伴底座（dsh-bili-whale）
 
-一条住在 [DeepSeek Harness](https://github.com/deepseek-ai)（DSH）里的「B 站鲸鱼」。
+一套运行在 [DeepSeek Harness](https://github.com/deepseek-ai)（DSH）里的 B 站陪伴底座。仓库默认示例是一条「鲸鱼」，但不限定单一角色：名字、称呼、自称、人设与表情包都可以替换，多实例也能各自使用独立人设。
 
-她会按作息自己醒来，找片、看片、看懂内容，把有来源的发现写进两本日记，把值得的分享给你；
-她有一套会自我归纳的长期记忆、一个会被真实经历推动的心情与分享欲，也会在你说过话之后补一句、在你久未出现时主动找你。
+角色会按作息自己醒来，找片、看片、看懂内容，把有来源的发现写进两本日记，把值得的分享给你；
+长期记忆、心情与分享欲由真实经历推动，也会在聊停后留一点余温、在久未联系时主动找你。
 
 - 不是"定时发评论的机器人"：没有素材就不说话，判断不了就不发
-- 不是"聊天窗口套壳"：她的浏览、记忆、心情、日记、分享都是独立的后台流程，DSH 关掉窗口也照跑
+- 不是"聊天窗口套壳"：浏览、记忆、心情、日记、分享都是独立的后台流程，DSH 关掉窗口也照跑
 - 不是黑盒：每条记忆、每个话题、每次发言都带来源事件与可核对的引用
 
 > 插件运行在你自己的机器上，账号凭据只落在本机 `~/.bili-ai/credentials.json`，不上传任何地方。
+> 这里说的「活人感」不是冒充真人，而是有来源地记、允许沉默、表达有边界。公开互动仍建议明确披露 AI 辅助运营身份。
+
+---
+
+## 从 0.1.x 到 1.1.0
+
+| 阶段 | 主要变化 |
+| --- | --- |
+| 0.1.x | 自主作息、六路看片、双日记、评论与直播监听，搭起后台生活闭环 |
+| 0.2.x | 加入主人私信与身份注入，角色开始拥有只对你说话的通道 |
+| 0.3.x | 收藏、沉默与反馈回流进入浏览和表达，不再只是定时执行 |
+| 0.4.x | 自定义人设、多窗口、请求保护与扫码登录逐步完善 |
+| 1.0.x | 稳定调度与持久化，补齐来源记忆、心情 / 分享欲、证据边界和公开互动约束 |
+| 1.1.0 | 成为可替换人设与表情的通用陪伴底座；新增窗台足迹、聊后余温，并精简提示词与记忆渲染 |
 
 ---
 
 ## 目录
 
+- [从 0.1.x 到 1.1.0](#从-01x-到-110)
 - [能力](#能力)
 - [安装](#安装)
 - [第一次配置](#第一次配置)
 - [设置菜单](#设置菜单)
 - [她会怎么过日子](#她会怎么过日子)
+- [她的足迹 / 窗台](#她的足迹--窗台)
 - [记忆、心情与分享欲](#记忆心情与分享欲)
 - [日记](#日记)
 - [主动联系你](#主动联系你)
@@ -67,7 +83,7 @@
 | 私信 | 只发主人、必须互关；多段私信、图文私信 |
 | 动态 | 纯文字 / 图文动态，可编辑；可 @ 提及 |
 | 弹幕 | 直播间按"只回主人 / 只回艾特她的"两种范围回复 |
-| 表情包 | 42 张 480×480，按情绪/场景配图（私信、评论可带图） |
+| 表情包 | 内置 42 张 480×480 默认素材，可替换或扩充目录，按情绪 / 场景配图 |
 | 推送 | 报备与日记摘要走 `notify`：私信 / webhook / 自定义命令 |
 
 ---
@@ -92,7 +108,7 @@ node tools/bili.mjs deps      # cookie / ffmpeg / Node / 数据目录
 node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 ```
 
-**升级**：替换源码目录（或 `git pull`）后重启 DSH。配置目录、凭据目录与 `whale-life` 记忆数据都不会被动。
+**升级**：替换源码目录（或 `git pull`）后重启 DSH。配置目录、凭据目录与 `whale-life` 记忆数据都不会被动，不需要记忆迁移。`chat.followup` 继续沿用原开关；主动分享的 24 小时新鲜度是代码闸门，无需新增配置。人设可用 `BILI_WHALE_PERSONA` 指定，表情目录可在 `~/.bili-ai/stickers/` 中替换或扩充。
 
 ---
 
@@ -118,7 +134,7 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 | **你（主人）** | 主人的 UID / 昵称、她的 UID / 昵称 |
 | **口味** | 爱看的关键词、不想看的词 |
 | **作息** | 时间窗、跳过概率、每轮候选条数 |
-| **日记与推送** | 是否推送公开日记 |
+| **日记** | 公开与私人日记的文件及查看入口 |
 | **工具链** | 工作目录、工具路径 |
 
 其余开关（监听、分享额度、自主活动、聊天与动态）在各自的子面板里；保存后 `调度器` 会在下一次 tick 使用新值，多数不需要重启。
@@ -153,6 +169,32 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 
 ---
 
+## 她的足迹 / 窗台
+
+插件页的独立「她的足迹 / 窗台」把最近的生活整理成三层，默认读取最近 7 天，手动刷新，不轮询大状态：
+
+1. **窗台**：活着的精选帧、个人预约、新鲜话口袋与熟店。精选帧使用稳定 `assetId`，缺图有占位；预约显示模糊时间与纸条，不用完成率或逾期指标催促。
+2. **今天与昨天**：按天分组的生活化短足迹，最新条目在前，显示本地最近刷新时间；广告与已静默回复默认折叠。
+3. **审计详情**：点击单条后才展开 BV、分 P、时间点、rpid、可见性与事件 ID，不默认铺原始 JSON。
+
+窗台使用独立 shelf 事件存储，旧我按版本投影。单帧相册会滚动清理并保护预约引用帧；抽帧按短片整片、长片分段、超长默认跳过三档执行。自我预约最多 3 个活跃槽、每日最多 2 次、两次至少间隔 60 分钟，可改期、划掉或完成。
+
+```powershell
+node tools/bili.mjs footprints --days 7
+node tools/bili.mjs footprints --today
+node tools/bili.mjs footprints --todo
+node tools/bili.mjs footprints --json
+node tools/bili.mjs shelf list
+node tools/bili.mjs shelf appoint --when "明天晚上" --target "<BV或话题>" --note "想再看一眼"
+node tools/bili.mjs shelf snooze <itemId> --when "后天下午"
+node tools/bili.mjs shelf done <itemId>
+node tools/bili.mjs shelf drop <itemId>
+```
+
+精选帧通过 `dm --asset <assetId>` 发送，不向模型暴露本机绝对路径；普通表情图片仍走 `dm --pic <路径>`。视频、评论与日记在面板中按纯文本渲染，外链只允许 HTTP(S)。
+
+---
+
 ## 记忆、心情与分享欲
 
 三件事互相独立，但都来自**真实发生过的内容**：
@@ -177,6 +219,8 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 - **主动草稿回退**：cat-draft 的 edit 阶段预算为 8000 tokens；编辑截断、非法 JSON 或字段无效时回退 generate 原文，仍须通过覆盖核对才发送
 - **Windows 写入恢复**：affect claim 的 checkpoint 重命名遇 `EPERM` 时进行三次短退避重试（50 / 150 / 400ms），事务不重放；持续占用会明确报 `AFFECT_CLAIM_RETRY_EXHAUSTED`
 - **覆盖核对**：评论真的讲到了这个话题，才把它结算为已表达；没讲到会退回并延迟
+- **有界记忆渲染**：发送给模型的 `pattern` / `understanding` 投影只保留 `id/version/type/subject/text/scope/status/epistemic`，剥离审计字段；旧角色自称的自我理解不再进入提示词，通用代码不内置特定角色称呼。磁盘原始记忆与来源事件保留。
+- **重复上下文去重**：`recentOutbound` 与 `currentExchange` 的相同文本只保留最新一条，工作段去掉多余 `phase` 包装
 - **不做的事**：无素材就不发、判断不了就不说、不为了产出硬加分
 
 ---
@@ -194,7 +238,7 @@ node tools/bili.mjs selftest  # 配置、登录态、调度器、日记状态
 - 两个 Markdown 是**从已提交日记事件派生的视图**，可随时重建（`life diary-render`）
 - 私人日记取消每日篇数上限，保留 30 分钟冷却与来源防抖；公开日记维持每日 4 篇上限
 - **单向只读记忆回响**：日记与 debrief 通过 `tools/lib/memory-echo.mjs` 从既有记忆的 recall 段读取最多 3 条、每条最多 200 字的材料，不写事件、不改状态；debrief 可用 `--scene private-reply|public-recommendation` 选择回响场景，默认公开。日记仍不进入 `learningKinds`，不会回灌为长期记忆
-- 开启「推送公开日记」后，新的公开日记提交成功会按通知渠道推送；私人日记永不推送。推送诊断保留退出码与脱敏 stderr 摘要，仅在退出码 20 且状态仍是未 claim 的 ready 时补试一次，不对未知结果盲目重发
+- 日记统一从两个 Markdown 文件或插件页「她的足迹 / 窗台」查看，不再提供私信推送开关；私人日记永不主动推送。旧配置残留 `diary.push` 时，保存设置不会报错，也不会破坏其他字段
 
 ```powershell
 node tools/bili.mjs diary show            # 最近的公开日记
@@ -233,15 +277,15 @@ node tools/bili.mjs life diary diary-import.json
 
 | 类型 | 触发 | 约束 |
 | --- | --- | --- |
-| **补话** | 她刚回过你，30 秒–5 分钟内 | 只接着"这一轮"说；你发新消息即作废；使用独立的 `chat.dailyMax` 日额度 |
+| **聊后余温** | 回复后随机 10–18 分钟回看，25 分钟失效 | 沿用唯一 `chat.followup` 开关；在当前私信上下文有话头才接茬，没话头安静结束；新消息作废旧轮次；两次成功余温至少间隔 45 分钟，受 `chat.dailyMax` 与 23:00–09:00 夜间静默约束 |
 | **久未联系** | 距上次互动 ≥ 配置小时数 | 安静时段（23:00–09:00）不打扰 |
 | **公开动态** | 最近 24 小时有真实读片记录 + 概率 | 每日最多 1 条；同一来源只建一单 |
 
 主动私信**不受作息窗口限制**（作息只决定她今晚要不要看视频），但仍受安静时段与每日额度约束。
 
-后台主动分享只从最近 2 小时内的公开视频素材挑话题；对话内容只用于补话和久未联系，不会隔一段时间被当成新分享。普通私信回复不领取分享话题，也不进入话题覆盖核对。
+后台主动分享只从公开素材挑话题，话题创建时间与来源素材都必须处于 24 小时新鲜度窗口内；新话题有效期为 1 天，选择、积压与计划复核都会检查。对话内容只用于聊后余温和久未联系，不会隔一段时间被当成新分享。普通私信回复不领取分享话题，也不进入话题覆盖核对。
 
-`share.via` 只决定唤醒浏览产生的分享出口：`share.via=comment` 时公开评论与独立主动私信仍按各自条件工作。补话不依赖分享开关，也不刷新普通主动分享的冷却时间；普通主动分享仍使用原有的冷却与日额度。
+`share.via` 只决定唤醒浏览产生的分享出口：`share.via=comment` 时公开评论与独立主动私信仍按各自条件工作。聊后余温不依赖分享开关，也不刷新普通主动分享的冷却时间；普通主动分享仍使用原有的冷却与日额度。
 
 ---
 
@@ -274,7 +318,7 @@ like / follow / fav / likes
 
 ```
 life / expression / behavior / stickers / corpus / diary / memory
-night / quota / thread / check-comment / notify
+shelf / footprints / night / quota / thread / check-comment / notify
 ```
 
 **运维**
@@ -340,7 +384,7 @@ node tools/bili.mjs check-comment <rpid>               # 回读复核
 ```
 
 **凭据只在本机**：不写进日志、不写进评论、不写进动态、不外传。
-**不冒充人类**：可以扮演这条鱼，但不会用角色去骗人。
+**不冒充人类**：可以扮演自定义角色，但不会用角色去骗人。
 
 ---
 
@@ -413,6 +457,15 @@ node --unhandled-rejections=strict scripts/verify-scheduler-resilience.mjs
 node --unhandled-rejections=strict scripts/verify-diary-push-diag.mjs
 node --unhandled-rejections=strict scripts/verify-fs-resilience.mjs
 node --unhandled-rejections=strict scripts/verify-diary-push-limit.mjs
+node --unhandled-rejections=strict scripts/verify-chat-afterglow.mjs
+node --unhandled-rejections=strict scripts/verify-crossday-shelf.mjs
+node --unhandled-rejections=strict scripts/verify-dm-noise.mjs
+node --unhandled-rejections=strict scripts/verify-footprints-ui.mjs
+node --unhandled-rejections=strict scripts/verify-frame-capture.mjs
+node --unhandled-rejections=strict scripts/verify-memory-dehydrate.mjs
+node --unhandled-rejections=strict scripts/verify-old-self-projection.mjs
+node --unhandled-rejections=strict scripts/verify-pocket-echo.mjs
+node --unhandled-rejections=strict scripts/verify-shelf-store.mjs
 ```
 
 这些脚本使用临时目录与测试夹具，不读取真实 B 站凭据，也不访问真实 B 站。`verify-affect-topics.mjs` 按上面的方式直接运行，不要添加 `--repair` 参数。
@@ -423,7 +476,7 @@ node --unhandled-rejections=strict scripts/verify-diary-push-limit.mjs
 node --unhandled-rejections=strict scripts/verify-79-81-85.mjs
 ```
 
-以上合计 24 套离线回归。
+以上合计 35 套离线回归入口；其中 `verify-79-81-85.mjs` 额外需要本机可用的 ffmpeg。
 
 ### 发版完整性校验
 

@@ -5,7 +5,7 @@ import {HOME} from './paths.mjs'
 import {latestFeedback} from './dm-feedback.mjs'
 import crypto from 'node:crypto'
 import {chatOpportunity,followupTurn,followupAttemptsToday,opportunityChatConfig} from './chat-opportunity.mjs'
-import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics,topicKind,repairAffectTopics} from './affect-engine.mjs'
+import {initialAffect,advance,dayKey,HOUR,DAY,hash,fail,note,activeTopic,selectable,freshTopic,parseEffects,applyEffects,settleTopics,affectContext,publicTopic,publicTopics,topicKind,repairAffectTopics} from './affect-engine.mjs'
 import {inWindow} from './night-plan.mjs'
 // Match quota.silence(): valid owner feedback, otherwise the first recorded share.
 export function shareSilence(full={},at=Date.now(),home=HOME){
@@ -132,7 +132,7 @@ function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:cha
       const current=followupTurn(s,full)
       if(!current||current.owner.id!==p.turn.ownerId||current.reply.id!==p.turn.replyId)return 'conversation-changed'
     }else{
-      const t=a.topics.find(t=>t.id===p.topicId&&t.revision===p.revision);if(!t||!selectable(t,at))return 'topic-stale'
+      const t=a.topics.find(t=>t.id===p.topicId&&t.revision===p.revision);if(!t||!selectable(t,at)||!freshTopic(t,at))return 'topic-stale'
     }
   }else{
     if(followup){
@@ -143,9 +143,9 @@ function planCheck(s,c,full,at,p,{dispatch=false,opportunity=p?p.opportunity:cha
     }
     if(a.pendingInitiative?.sessionDraft?.status==='submitted')return 'session-unconfirmed'
     if(a.pendingInitiative&&['generating','ready','dispatching','uncertain'].includes(a.pendingInitiative.status))return 'pending'
-    const backlogReady=!a.share.armed&&a.lastOwnerAt>a.share.lastInitiativeAt&&a.topics.some(t=>selectable(t,at)&&!t.attempts)
+    const backlogReady=!a.share.armed&&a.lastOwnerAt>a.share.lastInitiativeAt&&a.topics.some(t=>selectable(t,at)&&freshTopic(t,at)&&!t.attempts)
     if(!opportunity&&(!(a.share.armed||backlogReady)||a.share.value<c.affect.trigger))return 'below-threshold'
-    if(!followup&&!a.topics.some(t=>selectable(t,at)))return 'no-topic'
+    if(!followup&&!a.topics.some(t=>selectable(t,at)&&freshTopic(t,at)))return 'no-topic'
   }
   if(Object.values(s.pending).some(x=>x.channel==='dm'&&String(x.target)===String(full.owner.mid)&&(!dispatch||x.affectPlanId!==p?.id)))return 'pending-send'
   return null
@@ -290,7 +290,7 @@ export function attachAffect(api,cfg,fullConfig){
       if(a.pendingInitiative?.sessionDraft?.status==='submitted'||env.busy||env.networkPaused)return null
       const at=now(),opportunity=chatOpportunity(s,full,at)
       const reason=planCheck(s,cfg,full,at,null,{opportunity});if(reason)return null
-      const topics=a.topics.filter(t=>selectable(t,now()))
+      const topics=a.topics.filter(t=>selectable(t,now())&&freshTopic(t,now()))
       const weight=t=>t.priority*(a.mood.value>=5&&['shared-interest','touching-experience','new-understanding'].includes(t.category)||a.mood.value<=-5&&t.category==='touching-experience'?1.15:1)
       const turn=opportunity?.kind==='followup'?followupTurn(s,full):null
       const t=turn?null:topics.sort((x,y)=>(x.attempts??0)-(y.attempts??0)

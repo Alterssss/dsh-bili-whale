@@ -4,7 +4,9 @@ import {lifecycleView,lifecycleDefaults,validateTemporal,migrateLifecycle} from 
 import crypto from 'node:crypto'
 import {formationDiagnostic} from './formation-diagnostic.mjs'
 import {contextScore} from './context-relevance.mjs'
-import {digest,visible,applicable,SCENES,validatePolicy} from './memory-context.mjs'
+import {reconcilePocketTurn} from './pocket.mjs'
+import {createShelfStore} from './shelf-store.mjs'
+import {refreshEvolutionIndex,indexedOldSelf,shelfContextRows,digest,visible,applicable,SCENES,validatePolicy} from './memory-context.mjs'
 
 export const selfAction=e=>e?.kind==='sent'&&e.origin==='tool'&&['apiAccepted','visibilityConfirmed'].includes(e.phase)&&!!String(e.receipt??'').trim()
 const selfKey=e=>'sent:'+e.channel+':'+e.target+':'+e.receipt
@@ -112,6 +114,8 @@ function jobEvents(s,j){
   return j.inputs.map(ref=>{
     const view=evidenceView(cognitionIndexes(s).byId.get(ref.id))
     if(ref.textLimit!==undefined&&view.text.length>ref.textLimit){view.text=view.text.slice(0,ref.textLimit);view.truncated=true}
+    if(ref.textLimit!==undefined&&/[\uD800-\uDBFF]$/.test(view.text))view.text=view.text.slice(0,-1)
+    if(ref.textLimit!==undefined)view.evidenceRange={start:0,end:view.text.length,unit:'utf16'}
     return ref.backgroundOf?{...view,backgroundOf:ref.backgroundOf}:view
   })
 }
@@ -244,8 +248,18 @@ function queueRetry(s,j,stage,diagnostic,at,cfg){
    c.extractBatchLimit=Math.min(c.extractBatchLimit??12,limit)
    // Dropped inputs stay unconsumed and are eligible for later jobs.
    const anchorIds=unique(fresh.map(ref=>ref.backgroundOf??ref.id))
+   if(anchorIds.length===1){
+     const background=j.inputs.filter(ref=>ref.backgroundOf)
+     const excerpts=background.length?background:j.inputs
+     for(const ref of excerpts){
+       const length=String(cognitionIndexes(s).byId.get(ref.id)?.text??'').length
+       const previous=Math.min(ref.textLimit??2000,length)
+       if(previous>1)ref.textLimit=Math.max(1,Math.floor(previous/(ref.backgroundOf?4:2)))
+     }
+   }
    const keep=new Set(anchorIds.slice(0,Math.max(1,Math.floor(anchorIds.length/2))))
-   j.inputs=j.inputs.filter(ref=>keep.has(ref.backgroundOf??ref.id));j.through=Math.max(...j.inputs.map(r=>cognitionIndexes(s).byId.get(r.id).seq))
+   if(anchorIds.length>1)j.inputs=j.inputs.filter(ref=>keep.has(ref.backgroundOf??ref.id))
+   j.through=Math.max(...j.inputs.map(r=>cognitionIndexes(s).byId.get(r.id).seq))
   }
  }
  const retry=j.failures[stage]<3&&j.permissionVersion===(s.settings.permissionVersion??0)&&!s.settings.paused&&!cfg.paused&&cfg.learningEnabled&&cfg.enabled
@@ -269,6 +283,12 @@ function expireFormation(s,at,cfg){
 }
 export function attachCognition(api,{event,account,owner,cfg}){
   const now=api.now,tx=api.tx
+
+  const snapshotBase=api.compileSnapshot
+  api.compileSnapshot=(s,query,scene,options={})=>snapshotBase(s,query,scene,{...options,oldSelfLookup:indexedOldSelf(api.dir,s)})
+  const shelf=String(account??'').trim()&&String(owner??'').trim()
+    ? createShelfStore({baseDir:api.dir,account,owner,now}) : null
+  api.shelf=shelf
   const enabled=()=>{if(!cfg.enabled||!cfg.learningEnabled||cfg.paused)throw Error('归纳已关闭')}
   Object.assign(api,{
     invalidateFormation(reason='configuration-changed'){return tx(s=>{for(const j of cognitiveState(s).jobs)if(['extract','review','review_pending','retry_pending'].includes(j.stage)){j.stage='cancelled';j.tokenHash=null;j.reason=reason}changeRevision(s,{permission:true,policy:true});return {cancelled:true}})},
@@ -491,7 +511,10 @@ export function attachCognition(api,{event,account,owner,cfg}){
     async captureContext(taskId,query,scene,sessionId,{excludeEventIds=[],sessionRole,migrateFailedLegacy=false}={}){
       if(!Array.isArray(excludeEventIds)||excludeEventIds.length>100||excludeEventIds.some(x=>typeof x!=='string'))throw Error('上下文排除来源无效')
       if(sessionRole==='browse-main'&&scene!=='public-recommendation')throw Error('浏览上下文必须为公开范围')
-      return tx(s=>{const c=cognitiveState(s),snapshot=api.compileSnapshot(s,query,scene,{excludeEventIds}),trace={taskId,at:now(),scene,sessionId,sessionRole,allowedExpressionScenes:sessionRole==='browse-main'?['public-comment','private-recommendation']:undefined,contextId:snapshot.contextId,memoryRevision:s.settings.memoryRevision??0,policyRevision:snapshot.policyRevision,permissionVersion:snapshot.permissionVersion,refs:snapshot.segments.flatMap(x=>x.refs),budget:snapshot.budget,omitted:snapshot.omitted,stage:'prepared'}
+      let removedSources,shelfPaused,turnEvents
+      const snapshot=await tx(s=>{removedSources=new Set(s.cognition?.deletedIds??[]);shelfPaused=s.settings.paused;
+        if(scene==='private-reply'||scene==='private-recommendation')turnEvents=s.events.filter(e=>e.at>=now()-4*DAY&&['dm','bili-dm'].includes(e.channel)&&!removedSources.has(e.id))
+        const c=cognitiveState(s),snapshot=api.compileSnapshot(s,query,scene,{excludeEventIds,limit:Math.min(6000,cfg.memoryChars)}),trace={taskId,at:now(),scene,sessionId,sessionRole,allowedExpressionScenes:sessionRole==='browse-main'?['public-comment','private-recommendation']:undefined,contextId:snapshot.contextId,memoryRevision:s.settings.memoryRevision??0,policyRevision:snapshot.policyRevision,permissionVersion:snapshot.permissionVersion,refs:snapshot.segments.flatMap(x=>x.refs),budget:snapshot.budget,omitted:snapshot.omitted,stage:'prepared'}
         const previous=c.traces.findLast(t=>t.taskId===taskId)
         const migrated=previous&&previous.scene!==scene&&migrateFailedLegacy&&sessionRole==='browse-main'&&scene==='public-recommendation'&&previous.scene==='private-recommendation'
         if(previous&&previous.scene!==scene&&!migrated)throw Error('任务场景不能变更')
@@ -499,6 +522,25 @@ export function attachCognition(api,{event,account,owner,cfg}){
         if(previous){if(!migrated){trace.memoryUsage=previous.memoryUsage;trace.fetchedRefs=previous.fetchedRefs}c.traces=c.traces.filter(t=>t.taskId!==taskId)}
         trace.dynamicMemory=snapshot.dynamicMemory
         c.traces.push(trace);c.traces=c.traces.slice(-200);return snapshot})
+      if(!shelf || snapshot.blocked || !cfg.enabled || cfg.paused || shelfPaused)return snapshot
+      const refs=[],segments=[...snapshot.segments]
+      let used=snapshot.budget.used
+      let view=shelf.readView({scene})
+      if(turnEvents&&await reconcilePocketTurn(api,view.items,turnEvents))view=shelf.readView({scene})
+      const items=view.items.filter(e=>!e.sourceRefs.some(id=>excludeEventIds.includes(id)||removedSources.has(id)))
+      for(const {event:e,text} of shelfContextRows(items,query??'',now(),api.dir,scene)){
+        if(refs.length>=3)break
+        const cost=Array.from(text).length+1
+        if(used+cost>snapshot.budget.limit)continue
+        const ref={namespace:'shelf',id:e.itemId,version:e.itemVersion,eventId:e.eventId}
+        refs.push(ref);used+=cost
+        segments.push({kind:'shelf',text,refs:[],shelfRefs:[ref],mandatory:false,hash:digest(text)})
+      }
+      if(!refs.length)return snapshot
+      const contextId=digest([snapshot.contextId,refs])
+      shelf.recordContext(taskId,scene,contextId,refs)
+      return {...snapshot,contextId,segments,shelfRefs:refs,text:segments.map(x=>x.text).join('\n'),budget:{...snapshot.budget,used}}
+
     },
     recordDecision(input){return tx(s=>{
       const c=cognitiveState(s),t=c.traces.findLast(t=>t.taskId===input.taskId);if(!t)throw Error('任务没有已准备上下文')
@@ -507,7 +549,8 @@ export function attachCognition(api,{event,account,owner,cfg}){
       t.decision={action:input.action,reason:text(input.reason,1000),memoryIds:refs};t.output=typeof input.output==='string'?input.output.slice(0,8000):null;if(!t.outcomes?.length)t.stage='model-reported';return t
     })},
     decisionTraces(){return cognitiveState(api.read()).traces},
-    maintainCognition(){return tx(s=>{
+    async maintainCognition(){let indexState
+      const result=await tx(s=>{
       const c=cognitiveState(s),w=c.working
       for(const key of ['situations','questions','overrides'])w[key]=w[key].filter(x=>x.expiresAt>now())
       w.exchanges=w.exchanges.filter(x=>now()-x.at<3*DAY).slice(-30);w.outbound=w.outbound.filter(x=>now()-x.at<3*DAY).slice(-20)
@@ -529,8 +572,12 @@ export function attachCognition(api,{event,account,owner,cfg}){
         for(const m of s.memories.filter(m=>m.active)){const v=lifecycleView(m,now(),s.dynamicMemory?.access?.[m.id],cfg.dynamicMemory);if((m.lifecycle.lastEvaluatedValidity??'current')!==v.validity){m.lifecycle.lastEvaluatedValidity=v.validity;changed=true}}
       }else for(const m of s.memories)if(m.origin==='formation'&&m.active&&m.epistemic==='inferred'&&m.reviewAfter<=now()&&!m.stale){m.stale=true;m.recallEnabled=false;changed=true}
       if(changed)changeRevision(s,{permission:true,policy:true})
+      if(s.memories.some(m=>m.active&&m.version>=2))indexState=s
       return {working:w.exchanges.length,episodes:c.episodes.length,stale:s.memories.filter(m=>m.stale).length,forgotten}
-    })},
+    })
+      try{if(indexState)refreshEvolutionIndex(indexState,api.dir)}catch(e){result.evolutionIndex='unavailable'}
+      return result
+    },
   })
 }
 
@@ -540,9 +587,17 @@ export function workingSegments(s,scene,at,{query='',excludeEventIds=[]}={}){
   const entries=[...w.outbound.map(x=>({x,kind:'recentOutbound'})),...w.exchanges.map(x=>({x,kind:'currentExchange'}))]
     .filter(({x})=>at-x.at<DAY&&x.at<=at&&visible(x,scene)&&!excluded.has(x.id))
     .sort((a,b)=>a.x.at-b.x.at).slice(-7)
-  for(const {x,kind} of entries){
+  // Keep the latest occurrence of each text; avoid repeating the same bubble in
+  // currentExchange + recentOutbound when a turn spans both projections.
+  const seenTexts=new Set(),kept=[]
+  for(const entry of entries.slice().reverse()){
+    const text=String(entry.x.text??'').replace(/\s+/g,' ').trim()
+    if(!text||seenTexts.has(text))continue
+    seenTexts.add(text);kept.push(entry)
+  }
+  for(const {x,kind} of kept.reverse()){
     if(rows.some(r=>r.refs.some(ref=>ref.id===x.id)))continue
-    rows.push({kind:'working',text:JSON.stringify({[kind]:{id:x.id,at:x.at,text:String(x.text??'').slice(0,800),phase:x.phase}}),refs:[{id:x.id}]})
+    rows.push({kind:'working',text:JSON.stringify({[kind]:{id:x.id,at:x.at,text:String(x.text??'').slice(0,800)}}),refs:[{id:x.id}]})
   }
   if(scene.startsWith('private')&&query.trim())for(const q of w.questions.filter(q=>q.expiresAt>at&&contextScore(query,q.text)>0).slice(-2))rows.push({kind:'working',text:JSON.stringify({clarification:q.text}),refs:q.sourceIds.map(id=>({id}))})
   return rows

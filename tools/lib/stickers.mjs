@@ -28,5 +28,5 @@ export function getSticker(id,{root=STICKER_ROOT}={}){
 }
 export function stickerHint(options){
  const data=listStickers(options);if(!data.total)return ''
- return '表情包 '+data.total+' 张：'+JSON.stringify(data.items.slice(0,8).map(x=>x.name||x.mood))+'。需要时 stickers list / stickers get <ID或情绪名> 取准确路径；可配图，也可不配。'
+ return '表情包 '+data.total+' 张：'+JSON.stringify(data.items.slice(0,8).map(x=>x.name||x.mood))+'。需要时 stickers list / stickers get <ID或情绪名> 取准确路径，配图用 dm --msg … --pic <路径> 或 dm --pic <路径>；可配图，也可不配。'
 }
