@@ -587,9 +587,17 @@ export function workingSegments(s,scene,at,{query='',excludeEventIds=[]}={}){
   const entries=[...w.outbound.map(x=>({x,kind:'recentOutbound'})),...w.exchanges.map(x=>({x,kind:'currentExchange'}))]
     .filter(({x})=>at-x.at<DAY&&x.at<=at&&visible(x,scene)&&!excluded.has(x.id))
     .sort((a,b)=>a.x.at-b.x.at).slice(-7)
-  for(const {x,kind} of entries){
+  // Keep the latest occurrence of each text; avoid repeating the same bubble in
+  // currentExchange + recentOutbound when a turn spans both projections.
+  const seenTexts=new Set(),kept=[]
+  for(const entry of entries.slice().reverse()){
+    const text=String(entry.x.text??'').replace(/\s+/g,' ').trim()
+    if(!text||seenTexts.has(text))continue
+    seenTexts.add(text);kept.push(entry)
+  }
+  for(const {x,kind} of kept.reverse()){
     if(rows.some(r=>r.refs.some(ref=>ref.id===x.id)))continue
-    rows.push({kind:'working',text:JSON.stringify({[kind]:{id:x.id,at:x.at,text:String(x.text??'').slice(0,800),phase:x.phase}}),refs:[{id:x.id}]})
+    rows.push({kind:'working',text:JSON.stringify({[kind]:{id:x.id,at:x.at,text:String(x.text??'').slice(0,800)}}),refs:[{id:x.id}]})
   }
   if(scene.startsWith('private')&&query.trim())for(const q of w.questions.filter(q=>q.expiresAt>at&&contextScore(query,q.text)>0).slice(-2))rows.push({kind:'working',text:JSON.stringify({clarification:q.text}),refs:q.sourceIds.map(id=>({id}))})
   return rows

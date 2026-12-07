@@ -57,6 +57,19 @@ export function indexedOldSelf(dir,s){
   }
 }
 const excerpt=(value,n)=>{const chars=Array.from(String(value??'').replace(/\s+/g,' ').trim());return chars.length>n?chars.slice(0,n-1).join('')+'…':chars.join('')}
+// Prompt-facing projection. The stored memory keeps its audit fields; only the
+// pattern/understanding rows sent to the model are dehydrated.
+export function renderMemoryForPrompt(m,{links=[],selection=null}={}){
+  const legacyText=s=>String(s??'').replace(/本鲸/g,'本喵')
+  const base={id:m.id,version:m.version??1,type:m.type,subject:m.subject??'world',text:legacyText(m.text),scope:m.scope,status:m.status,epistemic:m.epistemic}
+  if(m.type==='pattern'||m.type==='understanding')return base
+  const row=selection?.find(r=>r.memory.id===m.id)?.view
+  return {...base,policy:m.policy,effect:m.effect,
+    lifecycle:row?{tier:row.tier,validity:row.validity,temporalKind:row.temporalKind}:undefined,
+    observationWindow:m.observationWindow,behaviorLinks:links.length?links:undefined,
+    appliesTo:m.appliesTo,doThis:m.doThis,falsifiedBy:m.falsifiedBy,
+    alternatives:m.alternatives,authority:m.authority??m.origin,sourceCount:m.sourceIds?.length}
+}
 function evolutionLine(s,m,scene,at,lookup,excluded){
   const deleted=new Set([...(s.cognition?.deletedIds??[]),...excluded])
   const withdrawn=x=>x?.withdrawn===true||x?.deleted===true||['deleted','revoked','withdrawn'].includes(x?.status)
@@ -73,7 +86,7 @@ function evolutionLine(s,m,scene,at,lookup,excluded){
   const fresh=(m.counterEvidenceIds??[]).filter(id=>!(old.counterEvidenceIds??[]).includes(id))
   const evidence=s.events.find(e=>fresh.includes(e.id)&&!denied(e)&&!(e.originEvidenceIds??[]).some(id=>deleted.has(id))&&
     !['revoked','withdrawn','deleted'].includes(e.status)&&visible(e,scene)&&(!e.scope?.scenes||e.scope.scenes.includes(scene))&&e.text)
-  return '曾觉得「'+excerpt(old.text,21)+'」'+(evidence?'；后来看到「'+excerpt(evidence.text,18)+'」':'')+'；现在觉得「'+excerpt(m.text,21)+'」'
+  return ('曾觉得「'+excerpt(old.text,21)+'」'+(evidence?'；后来看到「'+excerpt(evidence.text,18)+'」':'')+'；现在觉得「'+excerpt(m.text,21)+'」').replace(/本鲸/g,'本喵')
 }
 
 export const digest = value => crypto.createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex')
@@ -122,7 +135,7 @@ export function compileContextBase(s,{query='',scene='private',limit=6000,recent
     if(!required)ordinary++
     const links=(m.behaviorLinks??[]).filter(x=>!(m.appliesTo&&x.when===m.appliesTo&&x.adjustment===m.doThis&&x.limits===m.falsifiedBy))
     const before=segments.length
-    add(required?'policy':'recall',JSON.stringify({id:m.id,version:m.version??1,type:m.type,subject:m.subject??'world',text:m.text,scope:m.scope,policy:m.policy,effect:m.effect,epistemic:m.epistemic,status:m.status,lifecycle:selection?{tier:selection.find(r=>r.memory.id===m.id).view.tier,validity:selection.find(r=>r.memory.id===m.id).view.validity,temporalKind:selection.find(r=>r.memory.id===m.id).view.temporalKind}:undefined,observationWindow:m.observationWindow,behaviorLinks:links.length?links:undefined,appliesTo:m.appliesTo,doThis:m.doThis,falsifiedBy:m.falsifiedBy,alternatives:m.alternatives,authority:m.authority??m.origin,sourceCount:m.sourceIds?.length}),[{id:m.id,version:m.version??1}],required)
+    add(required?'policy':'recall',JSON.stringify(renderMemoryForPrompt(m,{links,selection})),[{id:m.id,version:m.version??1}],required)
     if(segments.length>before && m.version>=2)evolving.push(m)
   }
   }

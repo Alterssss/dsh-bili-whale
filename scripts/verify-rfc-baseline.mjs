@@ -60,7 +60,9 @@ try {
       const row=snapshot.segments.find(x=>x.kind==='recall'&&x.refs.some(r=>r.id==='a1-understanding'))
       assert.ok(row,'第 '+(i+1)+' 次召回未命中目标记忆')
       const recalled=JSON.parse(row.text)
-      assert.equal(recalled.sourceCount,1)
+      assert.equal(recalled.sourceCount,undefined)
+      assert.equal(recalled.falsifiedBy,undefined)
+      assert.equal(recalled.alternatives,undefined)
       assert.equal(recalled.version,1)
       contextIds.add(snapshot.contextId)
     }
@@ -70,6 +72,9 @@ try {
       assert.deepEqual(evidenceAfter[key],evidenceBefore[key],'召回篡改了 '+key)
     }
     const memory=evidenceAfter.memories.find(m=>m.id==='a1-understanding')
+    assert.equal(memory.sourceIds.length,1)
+    assert.ok(memory.falsifiedBy)
+    assert.ok(memory.alternatives.length>0)
     assert.equal(memory.independentEvidence,1)
     assert.equal(memory.independentEvidenceKeys.length,1)
     assert.equal(memory.confidenceBand,'low')
