@@ -4,11 +4,21 @@ import os from 'node:os'
 import path from 'node:path'
 import { createAffectWorker } from '../lib/affect-worker.js'
 import { affectConfig } from '../tools/lib/affect-config.mjs'
-import { DAY, hash, selectable, topicKind } from '../tools/lib/affect-engine.mjs'
+import { DAY, HOUR, freshTopic, hash, selectable, topicKind } from '../tools/lib/affect-engine.mjs'
 import { chatOpportunity, opportunityChatConfig } from '../tools/lib/chat-opportunity.mjs'
 import { lifeConfig } from '../tools/lib/life-config.mjs'
 import { config } from '../tools/lib/config.mjs'
 import { lifeStore } from '../tools/lib/life-runtime.mjs'
+
+function verifyFreshness() {
+  const at = Date.parse('2026-12-07T12:00:00+08:00')
+  const oldTopic = { createdAt: at - 25 * HOUR, sources: [{ at: at - 30 * HOUR }], expiresAt: at + DAY }
+  const fresh = { createdAt: at - 23 * HOUR, sources: [{ at: at - 2 * HOUR }], expiresAt: at + DAY }
+  assert.equal(freshTopic(oldTopic, at), false, '>24h 旧 topic 应被拦截')
+  assert.equal(freshTopic(fresh, at), true, '≤24h topic 应放行')
+  assert.equal(freshTopic({ ...fresh, sources: [{ at: at - 25 * HOUR }] }, at), false, '来源素材 >24h 应被拦截')
+  console.log('PASS affect 24h freshness: >24h blocked, ≤24h allowed')
+}
 
 const args = process.argv.slice(2)
 if (args[0] === '--repair' && (args.length === 1 || (args.length === 2 && args[1] === '--apply'))) {
@@ -20,6 +30,7 @@ if (args[0] === '--repair' && (args.length === 1 || (args.length === 2 && args[1
   throw Error('用法：node scripts/verify-affect-topics.mjs [--repair [--apply]]')
 } else {
   verifyConfigClamping()
+  verifyFreshness()
   await verify()
 }
 
@@ -97,6 +108,7 @@ async function verify() {
     assert.equal(materialAnalysis.fallbackTopics, 0)
     const [privateTopic, publicTopic] = life.read().affect.topics
     assert.equal(topicKind(privateTopic), 'material')
+    assert.ok(privateTopic.expiresAt - privateTopic.createdAt <= DAY, 'topic 默认过期窗口应 ≤24h')
     assert.equal(life.affectStatus().openTopics, 2)
     console.log('PASS 有效字幕在真机出现的 0.60 / 0.55 置信度下建题并提升心情')
 

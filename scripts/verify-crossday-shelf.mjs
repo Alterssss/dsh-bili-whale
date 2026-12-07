@@ -171,7 +171,7 @@ let asset, first
   const pr = fs.readFileSync(new URL('../behavior/private-reply.md', import.meta.url), 'utf8')
   check('private-reply 不再写死数量且分清 --pic/--asset', !/\b(?:44|42) 张\b/.test(pr) && pr.includes('stickers list') && pr.includes('stickers get') && pr.includes('dm --pic') && pr.includes('dm --asset'))
   const sch = fs.readFileSync(new URL('../lib/scheduler.js', import.meta.url), 'utf8')
-  check('普通私信注入 stickerHint', sch.includes("dmStickers=hint?hint.split('。')[0]:''") && sch.includes("dmStickers ? ['', dmStickers]"))
+  check('普通私信注入 stickerHint', sch.includes("stickers get <ID或情绪名>") && sch.includes("dm --pic <路径>") && sch.includes("短气泡也可单配一张") && sch.includes("dmStickers ? ['', dmStickers]"))
 }
 
 fs.rmSync(dir, { recursive: true, force: true })

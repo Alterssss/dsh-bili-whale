@@ -19,6 +19,13 @@ export function topicKind(t){
   if(t.sources.some(e=>e.kind==='received'))return 'conversation'
   return t.sources.every(materialSource)&&materialEvidence(t.sourceEventIds,t.sources)?'material':'unsupported'
 }
+export const TOPIC_FRESH_MS=24*HOUR
+export function freshTopic(t,at){
+  const cutoff=Number(at)-TOPIC_FRESH_MS
+  if(!t||!Number.isFinite(t.createdAt)||t.createdAt<cutoff)return false
+  const sourceAts=(t.sources??[]).map(x=>Number(x?.at)).filter(Number.isFinite)
+  return sourceAts.length===0||sourceAts.every(x=>x>=cutoff)
+}
 export const selectable=(t,at)=>t.status==='open'&&!t.creditReleased&&t.expiresAt>at&&(t.deferUntil??0)<=at&&topicKind(t)==='material'
 export function fail(code){throw Object.assign(Error(code),{code})}
 const newDaily=day=>({day,positiveMood:0,negativeMood:0,shareAdded:0,timeShareAdded:0,attempts:0,analysis:0,coverage:0})
@@ -178,7 +185,7 @@ export function applyEffects(a,r,job,now,c=AFFECT_DEFAULTS){
       if(t&&['suppressed','needs-reconcile','discussing'].includes(t.status)){skip('topic',x,'topic-status',{topicId:t.id,status:t.status});continue}
       if(!t&&a.topics.filter(activeTopic).length>=30){skip('topic',x,'topic-capacity',{limit:30});continue}
       if(!t){t={id:hash([job.id,x.sourceEventIds,x.summary]).slice(0,24),revision:0,createdAt:now,sourceEventIds:[],sources:[],visibility:'private',allowedScenes:['private-reply','private-recommendation'],status:'open',priority:x.confidence,credit:0,creditReleased:false,accrualAdded:0,nextAccrualAt:(Math.floor(now/HOUR)+1)*HOUR,attempts:0,privateThreadKey:job.thread};a.topics.push(t)}
-      t.summary=x.summary;t.reasonToShare=x.reasonToShare;t.category=x.category;t.fingerprint=fingerprint;t.revision++;t.updatedAt=now;t.expiresAt=now+3*DAY
+      t.summary=x.summary;t.reasonToShare=x.reasonToShare;t.category=x.category;t.fingerprint=fingerprint;t.revision++;t.updatedAt=now;t.expiresAt=now+DAY
       t.sourceEventIds=[...new Set([...t.sourceEventIds,...x.sourceEventIds])].slice(-16)
       t.sources=[...t.sources,...job.sources.filter(e=>x.sourceEventIds.includes(e.id)&&!t.sources.some(z=>z.id===e.id)).map(e=>{
         if(e.materialKind!=='subtitles'||(!e.tailText&&e.text.length<=350))return e
