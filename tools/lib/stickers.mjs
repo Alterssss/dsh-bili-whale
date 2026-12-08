@@ -1,8 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import {fileURLToPath} from 'node:url'
 import {HOME} from './paths.mjs'
 export const STICKER_ROOT=path.join(HOME,'.bili-ai','stickers')
+export const BUNDLED_STICKER_ROOT=fileURLToPath(new URL('../../stickers/',import.meta.url))
+export function resolveStickerRoot(root=STICKER_ROOT){
+ if(root!==STICKER_ROOT)return root
+ if(fs.existsSync(path.join(STICKER_ROOT,'index.json')))return STICKER_ROOT
+ if(fs.existsSync(path.join(BUNDLED_STICKER_ROOT,'index.json')))return BUNDLED_STICKER_ROOT
+ return STICKER_ROOT
+}
 function catalog(root){
  try{
   const file=path.join(root,'index.json'),stat=fs.lstatSync(file)
@@ -14,10 +22,12 @@ function catalog(root){
 }
 export function listStickers({root=STICKER_ROOT,offset=0}={}){
  if(!Number.isInteger(offset)||offset<0||offset>256)throw Error('表情包分页无效')
+ root=resolveStickerRoot(root)
  const rows=catalog(root),end=offset+20
  return {total:rows.length,items:rows.slice(offset,end).map(({file,...row})=>row),nextOffset:end<rows.length?end:null}
 }
 export function getSticker(id,{root=STICKER_ROOT}={}){
+ root=resolveStickerRoot(root)
  const matches=catalog(root).filter(x=>x.id===id||x.name===id||x.mood===id)
  if(matches.length!==1)throw Error(matches.length?'表情名称有歧义，请使用ID':'表情包不存在')
  const row=matches[0],file=path.resolve(root,row.file),relative=path.relative(path.resolve(root),file)

@@ -1,6 +1,6 @@
 # 表情包
 
-这里是这条鲸鱼的 42 张表情包（480×480 PNG）：`index.json` 是目录，`small/` 是图。
+这里是这条鲸鱼的 42 张表情包（480×480 PNG）：`index.json` 是目录，`small/` 是图；连同目录与说明共 44 个配套文件。
 
 `index.json` 每条记录：
 
@@ -20,16 +20,7 @@
 
 ## 怎么用
 
-运行时从 `~/.bili-ai/stickers/` 读（不是从插件目录读），所以先放到位：
-
-```powershell
-# 把仓库里的 stickers/ 整个复制过去
-New-Item -ItemType Directory -Force "$HOME\.bili-ai\stickers" | Out-Null
-Copy-Item .\stickers\index.json  "$HOME\.bili-ai\stickers\" -Force
-Copy-Item .\stickers\small       "$HOME\.bili-ai\stickers\small" -Recurse -Force
-```
-
-然后：
+运行时优先读 `~/.bili-ai/stickers/`；如果那里没有 `index.json`，会自动回退到插件自带的本目录，所以新用户下载后可直接用，不必先复制。
 
 ```powershell
 node tools/bili.mjs stickers list        # 简短目录（编号/名字/情绪）
@@ -40,7 +31,7 @@ node tools/bili.mjs stickers get 开心     # 拿到准确文件路径
 配图时把 `path` 传给发图参数：
 
 ```powershell
-node tools/bili.mjs dm      --msg "…" --pic "$HOME\.bili-ai\stickers\small\01-开心.png" --dry
+node tools/bili.mjs dm      --msg "…" --pic <路径> --dry
 node tools/bili.mjs comment BV… --message "…" --pic <路径> --dry
 ```
 

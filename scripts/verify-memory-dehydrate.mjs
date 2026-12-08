@@ -33,12 +33,12 @@ const s = {
   cognition: {
     working: {
       outbound: [
-        { id: 'o1', at: at - 1000, text: '本喵在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
-        { id: 'o2', at: at - 500, text: '本喵在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
+        { id: 'o1', at: at - 1000, text: '我在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
+        { id: 'o2', at: at - 500, text: '我在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
         { id: 'o3', at: at - 100, text: '刚刚去看了猫', visibility: 'private', scope: { scenes: ['private-reply'] } },
       ],
       exchanges: [
-        { id: 'e1', at: at - 800, text: '本喵在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
+        { id: 'e1', at: at - 800, text: '我在呢', visibility: 'private', scope: { scenes: ['private-reply'] } },
       ],
       questions: [],
     },
@@ -47,7 +47,7 @@ const s = {
 const rows = workingSegments(s, 'private-reply', at)
 const texts = rows.map(r => JSON.parse(r.text))
 assert.equal(rows.length, 2)
-assert.equal(texts.filter(x => x.recentOutbound?.text === '本喵在呢' || x.currentExchange?.text === '本喵在呢').length, 1)
+assert.equal(texts.filter(x => x.recentOutbound?.text === '我在呢' || x.currentExchange?.text === '我在呢').length, 1)
 assert.ok(texts.some(x => x.recentOutbound?.text === '刚刚去看了猫'))
 assert.ok(!rows.some(r => r.text.includes('phase')))
 console.log('PASS recentOutbound/currentExchange duplicate text collapsed, phase wrapper removed')

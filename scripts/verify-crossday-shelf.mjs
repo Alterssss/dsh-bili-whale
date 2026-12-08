@@ -7,7 +7,7 @@ import path from 'node:path'
 import { createSelfSchedule, parseWhen, SELF_SCHEDULE_LIMITS } from '../lib/self-schedule.js'
 import { buildFootprints, formatCompact, writeFootprints } from '../lib/footprints.js'
 import { promoteFrame, resolveFrameAsset, cleanupFrameAlbum } from '../tools/lib/video-frames.mjs'
-import { stickerHint } from '../tools/lib/stickers.mjs'
+import { stickerHint, getSticker, BUNDLED_STICKER_ROOT } from '../tools/lib/stickers.mjs'
 
 let pass = 0, fail = 0
 const check = (name, ok, detail = '') => {
@@ -172,6 +172,8 @@ let asset, first
   check('private-reply 不再写死数量且分清 --pic/--asset', !/\b(?:44|42) 张\b/.test(pr) && pr.includes('stickers list') && pr.includes('stickers get') && pr.includes('dm --pic') && pr.includes('dm --asset'))
   const sch = fs.readFileSync(new URL('../lib/scheduler.js', import.meta.url), 'utf8')
   check('普通私信注入 stickerHint', sch.includes("stickers get <ID或情绪名>") && sch.includes("dm --pic <路径>") && sch.includes("短气泡也可单配一张") && sch.includes("dmStickers ? ['', dmStickers]"))
+  const bundled = getSticker('开心', { root: BUNDLED_STICKER_ROOT })
+  check('内置 stickers 可开箱读取', fs.existsSync(bundled.path) && bundled.path.endsWith('.png'))
 }
 
 fs.rmSync(dir, { recursive: true, force: true })

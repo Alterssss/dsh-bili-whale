@@ -35,7 +35,7 @@ const PER = Number(opt.per ?? 2)
 if(!Number.isInteger(PER)||PER<1||PER>20)throw Error('--per 必须为 1–20')
 // 2026-10-22 调（主人问「feed 是不是筛得太严」）：不是严 ✗ 是池子太小 ✗
 //   实测同一时刻：pool=30 → 只出 3 条且全是碎屑 ✗
-//                 pool=60 → 出满 5 条，两条 DSH/AI 相关 + 两条猫咪 + 一条大肥鱼 ✓
+//                 pool=60 → 出满 5 条，两条 DSH/AI 相关 + 两条猫咪 + 一条示例偏好 ✓
 //   代价：每个关键词多抓几条（搜索请求数不变 ✓ 只是每页多取几条 ✓）
 const POOL = Number(opt.pool ?? 200)
 if(!Number.isInteger(POOL)||POOL<1||POOL>1000)throw Error('--pool 必须为 1–1000')
@@ -167,7 +167,7 @@ try {
 } catch {}
   // 抽主题词：拉丁词（≥2）+ 中文 3-4 字 n-gram（更具体，避免"我为/添加"这类噪音）
   // 为什么不比标题相似度（Jaccard）：实测"几乎改一个字"的两条标题相似度只有 0.036 ✗
-  //   主题词方案能学到"dsh""大肥鱼"这种真正跨标题复用的信号 ✓
+  //   主题词方案能学到"dsh""示例偏好"这种真正跨标题复用的信号 ✓
   const STOP_WORDS = new Set(['我为', '添加', '开屏', '广告', '这个', '那个', '什么', '自己', '可以', '就是', '一个'])
   const ownerName = String(config().owner?.name ?? '')
   const learnTokens = (text) => {
@@ -205,7 +205,7 @@ try {
 //   为什么密度要取 log：不取时"92 秒 15027 弹幕"那条得 163 分，偏好加满也压不过 ✗（实测）
 const hitsOf = title => prefs.filter(preference => preferenceMatches(title, preference))
 const densityOf = (x) => Math.log10(1 + x.dm / Math.max(30, x.d))
-// 2026-10-20：排除她自己的视频（实测刷到过自己的《大肥鱼成精了》✗ 别让自己看自己）
+// 2026-10-20：排除她自己的视频（实测刷到过自己的《示例偏好成精了》✗ 别让自己看自己）
 const selfName = String(config().self?.name ?? "")
 // 2026-10-22 加（主人问「feed 是不是筛得太严」）：不是严 ✗ 是【没有质量下限】✗
 //   实测：候选池 66 条 → 只出 3 条，其中 2 条是 0/1 播放的碎屑 ✓
