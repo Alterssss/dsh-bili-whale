@@ -22,7 +22,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
-import { fitDmText } from '../lib/dm-text.mjs'
+import { fitDmText, splitDmText, dmLimitFor } from '../lib/dm-text.mjs'
+// 单条私信字数上限见 lib/dm-text.mjs（清单 595 拆条 / 正文 495 截断），可用 --max-chars 覆盖
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
 
 const argv = process.argv.slice(2)
@@ -30,6 +31,9 @@ const DRY = argv.includes('--dry')
 const TEST = argv.includes('--test')
 const ti = argv.indexOf('--title')
 const title = ti >= 0 ? (argv[ti + 1] ?? '通知') : '通知'
+// 单条私信字数可显式指定，例如详评写短一点用 --max-chars 300
+const mci = argv.indexOf('--max-chars')
+const maxChars = mci >= 0 ? Number(argv[mci + 1]) : undefined
 
 let text
 if (argv[0]==='--public-diary') {
@@ -50,7 +54,7 @@ if (argv[0]==='--public-diary') {
   // 第一个不以 -- 开头、且不是 --title 的值的参数
   const skip = new Set()
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--title') { skip.add(i); skip.add(i + 1) }
+    if (argv[i] === '--title' || argv[i] === '--max-chars') { skip.add(i); skip.add(i + 1) }
     if (argv[i] === '--dry' || argv[i] === '--test') skip.add(i)
   }
   text = argv.find((a, i) => !skip.has(i) && !a.startsWith('--'))
@@ -181,20 +185,38 @@ try {
     // 注意：这里在模块顶层，不能用 return ✗ → 用 exit(0)（预演到此为止 ✓）
     if (DRY) { console.log('[dry] B站私信（不发送）：' + String(text).slice(0, 80)); process.exit(0) }
     const dmPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dm.mjs')
-    const outF = path.join(os.tmpdir(), `whale-dm-out-${process.pid}-${Date.now()}.txt`)
-    const errF = path.join(os.tmpdir(), `whale-dm-err-${process.pid}-${Date.now()}.txt`)
-    const fdO = fs.openSync(outF, 'w'); const fdE = fs.openSync(errF, 'w')
-    let r
-    try {
-      r = spawnSync(NODE_EXE, [dmPath, '--msg', fitDmText(String(text)), '--go'], { stdio: ['ignore', fdO, fdE], timeout: 300000 })
-    } finally {
-      try { fs.closeSync(fdO) } catch {}
-      try { fs.closeSync(fdE) } catch {}
+    // 正文/清单两种发法：
+    //   · 清单类 → 拆分：每条 ≤595 字、最多 5 条视频
+    //   · 正文类（详评/观后感/收工小结）→ 硬上限 495 字（500 内），超了就截断，绝不拆成两条
+    const { limit, mode } = dmLimitFor(text, maxChars)
+    const full = String(text)
+    const fullLength = Array.from(full).length
+    const chunks = mode === 'split'
+      ? splitDmText(full, { limit })
+      : [fitDmText(full, { limit: limit + 5, target: limit })]
+    if (mode === 'truncate' && fullLength > limit) {
+      console.log(`⚠ 正文 ${fullLength} 字，超过 ${limit + 5} 字上限 → 已截到 ${limit} 字（不拆成两条）`)
+      console.log(`   下次把这条写短些；被截掉的是：${Array.from(full).slice(limit).join('').slice(0, 40)}…`)
     }
-    if (fs.existsSync(outF)) process.stdout.write(fs.readFileSync(outF, 'utf8'))
-    if (r?.status !== 0) console.error((fs.existsSync(errF) ? fs.readFileSync(errF, 'utf8') : '').trim() || '（私信发送失败）')
-    fs.rmSync(outF, { force: true }); fs.rmSync(errF, { force: true })
-    if (r?.error || r?.status !== 0) throw new Error('私信推送失败，未确认送达')
+    if (mode === 'split' && chunks.length > 1) console.log(`正文 ${fullLength} 字，超过单条 ${limit} 字上限 → 拆成 ${chunks.length} 条私信分开发`)
+    for (const [idx, chunk] of chunks.entries()) {
+      const outF = path.join(os.tmpdir(), `whale-dm-out-${process.pid}-${Date.now()}.txt`)
+      const errF = path.join(os.tmpdir(), `whale-dm-err-${process.pid}-${Date.now()}.txt`)
+      const fdO = fs.openSync(outF, 'w'); const fdE = fs.openSync(errF, 'w')
+      let r
+      try {
+        r = spawnSync(NODE_EXE, [dmPath, '--msg', fitDmText(chunk), '--go'], { stdio: ['ignore', fdO, fdE], timeout: 300000 })
+      } finally {
+        try { fs.closeSync(fdO) } catch {}
+        try { fs.closeSync(fdE) } catch {}
+      }
+      if (chunks.length > 1) console.log(`—— 第 ${idx + 1}/${chunks.length} 条 ——`)
+      if (fs.existsSync(outF)) process.stdout.write(fs.readFileSync(outF, 'utf8'))
+      if (r?.status !== 0) console.error((fs.existsSync(errF) ? fs.readFileSync(errF, 'utf8') : '').trim() || '（私信发送失败）')
+      fs.rmSync(outF, { force: true }); fs.rmSync(errF, { force: true })
+      if (r?.error || r?.status !== 0) throw new Error(`私信推送失败（第 ${idx + 1}/${chunks.length} 条），未确认送达`)
+      if (idx < chunks.length - 1) await new Promise(res => setTimeout(res, 800))
+    }
   } else if (type === 'stdout') {
     console.log(`[通知] ${title}\n${text}`)
   } else if (type === 'file') {

@@ -114,9 +114,9 @@ globalThis.fetch=async input=>{
   assert.match(dm.stdout,/正文 300 字：.*🐋…/)
   assert.match(dm.stdout,/receipt-1/)
   assert.match(dm.stderr,/dm-quota 记账失败/)
-  const long=cli('dm',['--msg',msg+'🐋','--go'])
+  const long=cli('dm',['--msg',msg+'🐋'+'水'.repeat(200),'--go'])
   assert.equal(long.status,2,long.stderr)
-  assert.match(long.stderr,/301 > 300/)
+  assert.match(long.stderr,/501 > 500/)
   assert.equal(readTextWithRetry(file('send-count')),'1')
   env.FAIL_SETTLE='1'
   const unsettled=cli('dm',['--msg','另一条测试消息','--go'])
@@ -127,5 +127,5 @@ globalThis.fetch=async input=>{
   const quota=cli('quota',['record','--type','comment'])
   assert.equal(quota.status,0,quota.stderr)
   assert.match(quota.stderr,/额度记账失败/)
-  console.log('PASS DM and quota CLI preserve success after ledger failure; 300/301 Unicode code points')
+  console.log('PASS DM and quota CLI preserve success after ledger failure; 500/501 Unicode code points')
 } finally { fs.rmSync(home,{recursive:true,force:true}) }

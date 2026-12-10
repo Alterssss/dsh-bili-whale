@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { configPath } from './paths.mjs'
 
-export const RISK_DEFAULTS = { minGapMs: 1500, readHourly: 600, readDaily: 3000, writeHourly: 12, writeDaily: 30, writeGapSec: 120, dmGapSec: 60 }
+export const RISK_DEFAULTS = { minGapMs: 1500, readHourly: 600, readDaily: 3000, writeHourly: 12, writeDaily: 30, writeGapSec: 120, dmGapSec: 60, commentHourly: 12, commentDaily: 30 }
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
 export function riskSettings() {
   let cfg = {}
@@ -125,6 +125,11 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
     const headers = options.headers ?? input.headers ?? {}, account = identity(headers)
     const method = String(options.method ?? input.method ?? 'GET').toUpperCase()
     const writing = !['GET','HEAD','OPTIONS'].includes(method)
+    // 预算按「私信」和「其它对外动作」分开记 ——
+    //   私信走 writeHourly/writeDaily（可以放宽到 200）；
+    //   评论、收藏、点赞、投币、发弹幕这些对外动作统一走 commentHourly/commentDaily（12/30）。
+    const isDm = writing && url.pathname.endsWith('/send_msg')
+    const isPublicWrite = writing && !isDm
     const body = options.body ?? (writing && input instanceof Request ? await input.clone().text() : undefined)
     const operation = writing ? await fingerprint(url, body) : null
     const id = operation ? account.slice(0,16) + ':' + operation : null
@@ -140,20 +145,21 @@ export function createTrafficGuard({ directory, transport = (...a) => globalThis
       s.accounts ??= {}; s.operations ??= {}
       const a = s.accounts[account] ??= {}
       const date = new Date(timestamp).toLocaleDateString('sv-SE')
-      if (a.date !== date) Object.assign(a, { date, readDay: 0, writeDay: 0 })
-      if (!a.hourAt || timestamp - a.hourAt >= 3600000) Object.assign(a, { hourAt: timestamp, readHour: 0, writeHour: 0 })
+      if (a.date !== date) Object.assign(a, { date, readDay: 0, writeDay: 0, commentDay: 0 })
+      if (!a.hourAt || timestamp - a.hourAt >= 3600000) Object.assign(a, { hourAt: timestamp, readHour: 0, writeHour: 0, commentHour: 0 })
       for (const [key, item] of Object.entries(s.operations)) if (item.status !== 'unknown' && item.status !== 'pending' && timestamp - item.at > 86400000) delete s.operations[key]
       if (writing) {
         if (s.operations[id]) throw new TrafficError(`相同操作已提交或结果待核查，禁止重复发送；操作 ID：${id}`)
         if (Object.keys(s.operations).length >= 2000) throw new TrafficError('发送记录已满，请先核查未确认操作')
         const gap = (url.pathname.endsWith('/send_msg') ? cfg.dmGapSec : cfg.writeGapSec) * 1000
         if (a.lastWrite && timestamp - a.lastWrite < gap && !url.pathname.endsWith('/reply/del')) throw Object.assign(new TrafficError('写操作冷却中，请稍后再发送'), { cooldownMs: a.lastWrite + gap - timestamp })
-        if ((a.writeHour ?? 0) >= cfg.writeHourly || (a.writeDay ?? 0) >= cfg.writeDaily) throw new TrafficError('已达到本地写操作预算，本次不发送')
+        if (isDm && ((a.writeHour ?? 0) >= cfg.writeHourly || (a.writeDay ?? 0) >= cfg.writeDaily)) throw new TrafficError(`已达到私信预算（每小时 ${cfg.writeHourly} 条 / 每天 ${cfg.writeDaily} 条），本次不发送`)
+        if (isPublicWrite && ((a.commentHour ?? 0) >= cfg.commentHourly || (a.commentDay ?? 0) >= cfg.commentDaily)) throw new TrafficError(`已达到对外写操作预算（评论/收藏/点赞/投币/弹幕，每小时 ${cfg.commentHourly} 条 / 每天 ${cfg.commentDaily} 条），本次不发送`)
       } else if ((a.readHour ?? 0) >= cfg.readHourly || (a.readDay ?? 0) >= cfg.readDaily) throw new TrafficError('已达到本地读取预算，请等待预算窗口恢复')
       const slot = Math.max(timestamp, Number(s.nextAt ?? 0))
       if (slot - timestamp > 30000) throw new TrafficError('请求队列已满，本次停止')
       s.nextAt = slot + cfg.minGapMs
-      if (writing) { a.writeHour=(a.writeHour??0)+1; a.writeDay=(a.writeDay??0)+1; a.lastWrite=timestamp; s.operations[id]={at:timestamp,status:'pending',endpoint:url.pathname} }
+      if (writing) { if (isDm) { a.writeHour=(a.writeHour??0)+1; a.writeDay=(a.writeDay??0)+1 } else { a.commentHour=(a.commentHour??0)+1; a.commentDay=(a.commentDay??0)+1 }; a.lastWrite=timestamp; s.operations[id]={at:timestamp,status:'pending',endpoint:url.pathname} }
       else { a.readHour=(a.readHour??0)+1; a.readDay=(a.readDay??0)+1 }
       return { slot }
     })

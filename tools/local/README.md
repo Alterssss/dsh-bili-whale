@@ -36,9 +36,9 @@ batch-debrief 支持 `--from` 读取空白分隔的 BV 文件；每批 1–20 �
 
 | 字段 | 默认 | 含义 |
 | --- | --- | --- |
-| windows | [3,7,30,365,730,1095] | 递增时间窗，最多 8 档 |
+| windows | [3,7,30,365,730,1095,1825] | 递增时间窗，最多 8 档 |
 | perKeywordPool | 12 | 每词候选池上限 |
-| minPlay / minDm | 0 / 0 | 可选额外门槛；仍保留原有低质量过滤，不强制追热门 |
+| minPlay / minDm | 0 / 10 | 可选额外门槛；仍保留原有低质量过滤，不强制追热门 |
 | minDuration / maxDuration | 0 / 7200 | 时长范围（秒） |
 | multiPartThreshold / multiPartPerRound | 3 / 1 | 合集判据 / 每轮上限 |
 | deepReadMax | 3 | 深读上限，或 JSON 字符串 all |
@@ -46,10 +46,12 @@ batch-debrief 支持 `--from` 读取空白分隔的 BV 文件；每批 1–20 �
 | relatedSources / relatedTakeMax | 2 / 2 | 相关来源数 / 每来源候选数 |
 | relatedMinPlay | 0 | 相关推荐播放门槛 |
 | timeoutMs | 900000 | 每条深读子进程超时 |
-| explorationMax | 1 | 未命中兴趣的探索候选合计上限，0–3；0 禁用 |
+| explorationMax | 1 | 未命中兴趣的探索候选合计上限，0–100；0 禁用。设置页「补充几个视频」可覆盖到 0–100，勾「补到满」时等于本轮条数 |
 | maxMetadata | 40 | 单次选题最多核验的元信息数量 |
 
 兼容同名上游 bw_cfg_windows、perKeywordPool、minPlay、minDm、multiPartThreshold、multiPartPerRound、deepReadMax、relatedTakeMax、relatedMinPlay；pipeline 字段优先。其余旧 bw_cfg_* 不接管本地风险预算、私信限额或分段抽帧参数。
+
+设置页「兴趣搜索设置」写入 preferences，由 feed/round 读取：searchOrder（click=按播放量 / totalrank=B 站默认 / pubdate=按发布时间）、searchWindow（起始档 3d/1w/1m/1y/3y/5y/all，不够时依次降到时间窗数组末尾，all=不带时间参数搜一次）、searchMinDm（最低弹幕数，0=不限；优先于 pipeline.minDm 的默认值，但配置文件显式写 pipeline.minDm 时以它为准）、searchPer（每兴趣条数上限）、exploreFill / exploreCount（补到满 / 补充条数）。关注源没有弹幕，按来源豁免 searchMinDm，其余门槛照旧。
 
 timing.enabled 仅控制本地耗时展示，JSON 输出始终含阶段耗时。输出订阅 out/overview、report、stats、final 通过 hooks 的 round:done 挂载，但 `out/` 被 .gitignore 忽略，全新 clone 里并不存在：缺哪块就跳过哪块，此时 round 打印一行摘要（条数、耗时、存档路径）代替，采集与存档不受影响。想恢复分项报告，把对应文件放回 tools/local/out/ 即可，不改流程代码。
 

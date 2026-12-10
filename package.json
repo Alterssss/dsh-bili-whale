@@ -39,8 +39,10 @@
     }
   },
   "license": "MIT",
-  "dependencies": {},
   "engines": {
     "node": "^22.13.0 || >=23.4.0"
+  },
+  "optionalDependencies": {
+    "@node-rs/jieba": "^2.0.4"
   }
 }
