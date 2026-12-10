@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { NODE_EXE } from '../lib/nodebin.mjs'
 import { gate } from '../lib/quota-gate.mjs'
 import {exactJson} from '../lib/json-exact.mjs'
+import { dmLimitFor } from '../lib/dm-text.mjs'
 
 // 稳定的设备 ID：只生成一次，之后永远复用 ✓
 //   · 存在 ~/.bili-ai/dev_id（0600）
@@ -201,9 +202,13 @@ if (STATUS) {
 if (!MSG && !PIC) { console.error('用法: node dm.mjs --msg "…" [--pic 图片路径] --dry|--go；仅发图片可用 --pic 图片路径'); process.exit(2) }
 
 // ── 闸门（写死，不接受参数覆盖）──────────────────────────────────────
+// notify 已按类型拆好/截好再调进来；这里兜直连 CLI 的底：清单类 600（notify 按 595 拆）、
+//   正文类 500（notify 按 495 截）。超了直接拒发——宁退回重写，不静默截断，也不拆成两条刷屏。
 if (!OWNER) { console.error('✗ 配置里 owner.mid 为空 —— 私信只发给主人，没配就不发'); process.exit(2) }
 const messagePoints = Array.from(MSG)
-if (messagePoints.length > 300) { console.error(`✗ 私信太长（${messagePoints.length} > 300 字），退化成刷屏了 ✗`); process.exit(2) }
+const dmLimit = dmLimitFor(MSG)
+const DM_TEXT_MAX = dmLimit.mode === 'split' ? 600 : dmLimit.limit + 5
+if (messagePoints.length > DM_TEXT_MAX) { console.error(`✗ 私信太长（${messagePoints.length} > ${DM_TEXT_MAX} 字），退化成刷屏了 ✗`); process.exit(2) }
 
 if (!GO && !DRY) { console.error('✗ 必须给 --dry 或 --go'); process.exit(2) }
 if (SHARE && !gate({ type: 'dm', target: SHARE_TARGET, share: true })) {

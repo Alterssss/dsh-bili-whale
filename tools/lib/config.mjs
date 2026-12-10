@@ -32,7 +32,9 @@ export const DEFAULTS = {
   life: LIFE_DEFAULTS,
   sessionRotateDays: 0,
   personaOncePerSession: true,
-  risk: { minGapMs: 1500, readHourly: 600, readDaily: 3000, writeHourly: 12, writeDaily: 30, writeGapSec: 120, dmGapSec: 60 },
+  // 请求保护：writeHourly/writeDaily 只管私信；commentHourly/commentDaily 管
+  //   评论、收藏、点赞、投币、发弹幕这些对外动作
+  risk: { minGapMs: 1500, readHourly: 600, readDaily: 3000, writeHourly: 12, writeDaily: 30, writeGapSec: 120, dmGapSec: 60, commentHourly: 12, commentDaily: 30 },
   persona: {
     name: '<角色名>',
     ownerTitle: '你',      // 助手怎么称呼使用者
@@ -88,11 +90,45 @@ const merge = (base, over) => {
 }
 
 let cache = null
+
+// 旧设置的扁平键 bw_cfg_xxx → 新位置 pipeline.xxx。
+// 两处并存会让「界面上没勾、后台按 all 跑」这类矛盾出现，所以在这里一次性搬完并写回文件。
+const LEGACY_PIPELINE = {
+  bw_cfg_deepReadMax: 'deepReadMax',
+  bw_cfg_minDm: 'minDm',
+  bw_cfg_windows: 'windows',
+  bw_cfg_perKeywordPool: 'perKeywordPool',
+  bw_cfg_minPlay: 'minPlay',
+  bw_cfg_multiPartThreshold: 'multiPartThreshold',
+  bw_cfg_multiPartPerRound: 'multiPartPerRound',
+  bw_cfg_relatedTakeMax: 'relatedTakeMax',
+  bw_cfg_relatedMinPlay: 'relatedMinPlay',
+}
+
+function migrateLegacyPipeline(user) {
+  const pipeline = { ...(user.pipeline ?? {}) }
+  let moved = 0
+  for (const [legacyKey, field] of Object.entries(LEGACY_PIPELINE)) {
+    if (user[legacyKey] === undefined) continue
+    if (pipeline[field] === undefined) pipeline[field] = user[legacyKey]
+    delete user[legacyKey]
+    moved += 1
+  }
+  if (!moved) return user
+  user.pipeline = pipeline
+  try {
+    fs.copyFileSync(configPath, configPath + '.bak-legacy')
+    fs.writeFileSync(configPath, JSON.stringify(user, null, 2) + '\n')
+  } catch { /* 写不回去就只在内存里生效 */ }
+  return user
+}
+
 /** 读取合并后的配置（带缓存）。 */
 export function config({fresh=false}={}) {
   if (cache&&!fresh) return cache
   let user = {}
   try { user = JSON.parse(fs.readFileSync(configPath, 'utf8')) } catch { /* 没配置就用默认 */ }
+  user = migrateLegacyPipeline(user)
   cache = withoutRetiredListening(merge(DEFAULTS, user))
   cache.__hasUserFile = Object.keys(user).length > 0
   return cache

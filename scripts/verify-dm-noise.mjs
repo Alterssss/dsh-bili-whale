@@ -23,21 +23,21 @@ const lone = s => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC0
 // ② fitDmText
 {
   check('短正文原样保留', fitDmText('你好') === ' 你好')
-  const long = fitDmText('猫'.repeat(317))
-  check('317 字 ≤295 码点', cp(long) <= 295, String(cp(long)))
-  check('317 字 ≤300 单元', long.length <= 300)
-  check('317 字以 … 收尾', long.endsWith('…'))
-  check('317 字无孤立代理对', !lone(long))
+  const long = fitDmText('猫'.repeat(600), { limit: 500, target: 495 })
+  check('600 字 ≤495 码点', cp(long) <= 495, String(cp(long)))
+  check('600 字 ≤500 单元', long.length <= 500)
+  check('600 字以 … 收尾', long.endsWith('…'))
+  check('600 字无孤立代理对', !lone(long))
 
   const tiny = fitDmText('a'.repeat(500), { limit: 40, target: 30 })
   check('小预算 ≤30 码点', cp(tiny) <= 30, String(cp(tiny)))
   check('prefix 只计一次（不以两个空格开头）', tiny.startsWith(' ') && !tiny.startsWith('  '), JSON.stringify(tiny.slice(0, 4)))
 
-  const body = '句子。'.repeat(80) + '\n\n' + '尾巴'.repeat(50)
-  const out = fitDmText(body)
+  const body = '句子。'.repeat(140) + '\n\n' + '尾巴'.repeat(50)
+  const out = fitDmText(body, { limit: 500, target: 495 })
   check('省略号前没有换行', !out.includes('\n…'), JSON.stringify(out.slice(-8)))
   check('收尾无空白再接 …', !/\s…$/.test(out))
-  check('换行正文仍 ≤295 码点', cp(out) <= 295)
+  check('换行正文仍 ≤495 码点', cp(out) <= 495)
 }
 
 // ③ 日记短引子

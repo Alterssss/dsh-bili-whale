@@ -28,12 +28,12 @@ const opt = {}
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i].startsWith('--')) opt[argv[i].slice(2)] = argv[i + 1]?.startsWith('--') ? true : argv[++i] ?? true
 }
-// 元信息核验预算提到 1000——这个上限只当格式校验（防坏值），
-//   实际封顶交给搜索预算 max(24, N) 与 N 本身；上游默认 40，运行时在此覆盖，
-//   pipeline-config.mjs 共享配置保持原样不动。
+// 元信息核验预算 1000——这个上限只当格式校验（防坏值），
+//   实际封顶交给搜索预算 max(24, N) 与 N 本身；作者默认 40 是自用场景口径，运行时在此覆盖，
+//   pipeline-config.mjs（作者共享配置文件）保持原样不动。
 const pipeline={...pipelineConfig(), maxMetadata:1000}
-// --n 不再卡 20——用户配多少就是多少。
-//   配套：搜索预算 = max(24, N) 自动跟随；元信息核验预算提到 1000（见上），只当格式校验。
+// --n 不卡 20——用户配多少最多就是多少。
+//   配套：搜索预算 = max(24, N) 自动跟随；元信息核验预算提到 1000（见下），只当格式校验。
 const N = Number(opt.n ?? 6)
 if(!Number.isInteger(N)||N<1)throw Error('--n 必须为 ≥1 的整数')
 // 搜索设置进界面：排序、起始时间档、每兴趣上限、补充条数
@@ -56,7 +56,7 @@ if(!Number.isInteger(requestedPer)||requestedPer<1||requestedPer>20)throw Error(
 // 补全：勾「补到满」时补到本轮条数，否则按设置页条数（默认 1）
 const exploreFill = PREF.exploreFill === true
 const exploreCount = Number(PREF.exploreCount)
-const EXPLORATION_MAX = exploreFill ? N : (Number.isInteger(exploreCount) && exploreCount >= 0 ? Math.min(100, exploreCount) : pipeline.explorationMax)
+const EXPLORATION_MAX = exploreFill ? N : (Number.isInteger(exploreCount) && exploreCount >= 0 ? Math.min(200, exploreCount) : pipeline.explorationMax)
 // 选择阶段另用一份配置：探索额度用界面值，不限时间时不设年龄上限
 const selectionConfig = {...pipeline, explorationMax: EXPLORATION_MAX, noAgeLimit: SEARCH_WINDOW === 'all'}
 // 2026-10-22 调（主人问「feed 是不是筛得太严」）：不是严 ✗ 是池子太小 ✗

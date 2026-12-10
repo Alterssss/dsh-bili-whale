@@ -46,7 +46,7 @@ export function preferenceMatches(title, preference) {
 //   全泛词/纯数字 → 整句兜底；以后换分词器/调规则只动这一个函数。
 const SEPARATOR = /[\s·,，、/|]+|以及|与|和|及/
 const genericTokens = new Set(['工具', '插件', '教程', '视频', '内容', '分享', '推荐', '学习', '开发', '相关', '合集', '发展'])
-// 每兴趣每轮抽取的检索词数 n（当前 2；调大前先想预算：兴趣数×n×6 时间档 vs 搜索预算 24）
+// 每兴趣每轮抽取的检索词数 n（调大前先想预算：兴趣数×n×6 时间档 vs 搜索预算 24）
 const MAX_KEYWORDS = 2
 const isPairable = token => /^[\u4e00-\u9fff]{2}$/.test(token)
 

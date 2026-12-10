@@ -2,21 +2,19 @@ import {preferenceMatches} from '../lib/feed-preferences.mjs'
 import {config} from '../lib/config.mjs'
 import {normalizeDeepReadMax} from '../lib/deep-read.mjs'
 export const PIPELINE_DEFAULTS={windows:[3,7,30,365,730,1095,1825],perKeywordPool:12,minPlay:0,minDm:10,minDuration:0,maxDuration:7200,multiPartThreshold:3,multiPartPerRound:1,deepReadMax:3,concurrency:2,relatedTakeMax:2,relatedMinPlay:0,relatedSources:2,timeoutMs:900000,maxMetadata:40,explorationMax:1}
-const legacy={windows:'windows',perKeywordPool:'perKeywordPool',minPlay:'minPlay',minDm:'minDm',multiPartThreshold:'multiPartThreshold',multiPartPerRound:'multiPartPerRound',deepReadMax:'deepReadMax',relatedTakeMax:'relatedTakeMax',relatedMinPlay:'relatedMinPlay'}
 export function pipelineConfig(input=config()){
- const migrated={};for(const [k,v]of Object.entries(legacy))if(input['bw_cfg_'+k]!==undefined)migrated[v]=input['bw_cfg_'+k]
- // 设置页「最低弹幕数」→ pipeline.minDm
- //   优先级：配置文件显式 pipeline.minDm > 旧键 bw_cfg_minDm > 设置页 > 默认 10
+ // 旧扁平键 bw_cfg_xxx 由 config() 加载时搬到 pipeline.xxx，这里只认新位置。
+ // 设置页「最低弹幕数」→ pipeline.minDm，优先级低于配置文件显式值。
  const ui={},uiDm=Number(input.preferences?.searchMinDm)
- if(input.bw_cfg_minDm===undefined&&input.pipeline?.minDm===undefined&&Number.isFinite(uiDm))ui.minDm=Math.min(1e7,Math.max(0,Math.round(uiDm)))
- const p={...PIPELINE_DEFAULTS,...migrated,...ui,...input.pipeline}
+ if(input.pipeline?.minDm===undefined&&Number.isFinite(uiDm))ui.minDm=Math.min(1e7,Math.max(0,Math.round(uiDm)))
+ const p={...PIPELINE_DEFAULTS,...ui,...input.pipeline}
  // deepReadMax 可能是设置页写进来的字符串（"3" / "all" / "全部"），统一归一化
  const hadDeepRead=p.deepReadMax!==undefined&&p.deepReadMax!==null&&p.deepReadMax!==''
- if(hadDeepRead){const norm=normalizeDeepReadMax(p.deepReadMax);if(norm===undefined)throw Error('deepReadMax 必须为 1–20 或 all');p.deepReadMax=norm}
+ if(hadDeepRead){const norm=normalizeDeepReadMax(p.deepReadMax);if(norm===undefined)throw Error('deepReadMax 必须为 1–200 或 all');p.deepReadMax=norm}
  if(!Array.isArray(p.windows)||!p.windows.length||p.windows.length>8||p.windows.some((x,i)=>!Number.isInteger(x)||x<1||x>3650||(i&&x<=p.windows[i-1])))throw Error('pipeline.windows 必须是递增的天数数组（1–3650）')
- for(const [k,min,max] of [['perKeywordPool',1,50],['minPlay',0,1e9],['minDm',0,1e7],['minDuration',0,86400],['maxDuration',1,86400],['multiPartThreshold',1,1000],['multiPartPerRound',0,20],['concurrency',1,3],['relatedTakeMax',0,5],['relatedMinPlay',0,1e9],['relatedSources',0,5],['timeoutMs',1000,1800000],['maxMetadata',1,100],['explorationMax',0,100]])if(!Number.isInteger(p[k])||p[k]<min||p[k]>max)throw Error('pipeline.'+k+' 超出范围 '+min+'–'+max)
+ for(const [k,min,max] of [['perKeywordPool',1,50],['minPlay',0,1e9],['minDm',0,1e7],['minDuration',0,86400],['maxDuration',1,86400],['multiPartThreshold',1,1000],['multiPartPerRound',0,20],['concurrency',1,3],['relatedTakeMax',0,5],['relatedMinPlay',0,1e9],['relatedSources',0,5],['timeoutMs',1000,1800000],['maxMetadata',1,100],['explorationMax',0,200]])if(!Number.isInteger(p[k])||p[k]<min||p[k]>max)throw Error('pipeline.'+k+' 超出范围 '+min+'–'+max)
  if(p.minDuration>p.maxDuration)throw Error('时长下限不能大于上限')
- if(p.deepReadMax!=='all'&&(!Number.isInteger(p.deepReadMax)||p.deepReadMax<1||p.deepReadMax>20))throw Error('deepReadMax 必须为 1–20 或 all')
+ if(p.deepReadMax!=='all'&&(!Number.isInteger(p.deepReadMax)||p.deepReadMax<1||p.deepReadMax>200))throw Error('deepReadMax 必须为 1–200 或 all')
  return p
 }
 export function videoDuration(value){const p=String(value??'').split(':').map(Number);return p.every(Number.isFinite)?p.reduce((a,b)=>a*60+b,0):0}
