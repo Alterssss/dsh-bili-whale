@@ -3,6 +3,7 @@ import { HOME } from '../lib/paths.mjs'
 import { downloadVideo } from '../lib/video-download.mjs'
 import { segmentFrames, cleanupStaleFrameDirs, frameMode, FRAME_POLICY } from '../lib/video-frames.mjs'
 import { watchOptions } from '../lib/watch-options.mjs'
+import { pruneVideoCache } from '../lib/video-cache.mjs'
 import { guardedFetch as fetch } from '../lib/traffic.mjs'
 import { apiGet } from '../lib/bili-api.mjs'
 // 让 agent 真"看"视频：取直链 → 下载 → ffmpeg 抽帧拼成一张九宫格 → 输出图片路径（再交给 read_image 看）
@@ -11,6 +12,7 @@ import { apiGet } from '../lib/bili-api.mjs'
 //   --from / --to     只抽这一段（秒数 / 12:34 / 1:02:03）
 //   --full-download   强制整片下载后抽帧（默认直链分段取帧，不落原片）
 //   --refresh         已有同名原片也重下（配合固定文件名 <bvid>-<cid>.mp4）
+//   自动清理: 每次运行先删掉 outDir 里超过 48 小时的东西——原片、九宫格/字幕图、分段残留（隐藏的锁与帧临时目录除外）
 //   --uniform         纯等间隔，不做画面变化点吸附
 //   --tile N          单格边长（240–1280，默认 720）
 //   例: node bili-watch.mjs BV1iLYm6VET3            → 3x3 九宫格
@@ -78,6 +80,8 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true })
   const stale = cleanupStaleFrameDirs(outDir)
   if (stale.removed) console.log(`清理残留帧目录: ${stale.removed}`)
+  const cache = pruneVideoCache(outDir)
+  if (cache.removed) console.log(`缓存清理: 删除 ${cache.removed} 个超过 48 小时的原片/九宫格/分段残留，释放 ${(cache.freedBytes / 1024 / 1024).toFixed(1)} MB`)
   const lock = path.join(outDir, '.frame-lock')
   let locked = false
   let tmpDir = null
