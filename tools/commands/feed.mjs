@@ -31,8 +31,29 @@ for (let i = 0; i < argv.length; i += 1) {
 const pipeline=pipelineConfig()
 const N = Number(opt.n ?? 6)
 if(!Number.isInteger(N)||N<1||N>20)throw Error('--n 必须为 1–20')
-const PER = Number(opt.per ?? 2)
-if(!Number.isInteger(PER)||PER<1||PER>20)throw Error('--per 必须为 1–20')
+// 搜索设置进界面：排序、起始时间档、每兴趣上限、补充条数
+const PREF = config().preferences ?? {}
+const SEARCH_ORDER = ['click','totalrank','pubdate'].includes(PREF.searchOrder) ? PREF.searchOrder : 'click'
+const WINDOW_DAYS = { '3d':3, '1w':7, '1m':30, '1y':365, '3y':1095, '5y':1825 }
+const SEARCH_WINDOW = PREF.searchWindow === 'all' || WINDOW_DAYS[PREF.searchWindow] ? PREF.searchWindow : '1w'
+// 起始档 → 一直降到时间窗数组末尾（默认 5 年）；不限 = 一次不带时间参数的搜索
+const LADDER = (()=>{
+ if(SEARCH_WINDOW==='all')return [null]
+ const cap=WINDOW_DAYS[SEARCH_WINDOW]
+ const i=pipeline.windows.findIndex(d=>d>=cap)
+ return i<0?[pipeline.windows.at(-1)]:pipeline.windows.slice(i)
+})()
+// 每兴趣上限：命令行 --per 优先，其次设置页，最后旧默认 2
+// 这里只取“用户想填的值”，真正生效的上限还要和公平份额取小（见 searchKeywords 之后）
+const uiPer = Number(PREF.searchPer)
+const requestedPer = opt.per !== undefined ? Number(opt.per) : (Number.isInteger(uiPer) && uiPer >= 1 && uiPer <= 20 ? uiPer : 2)
+if(!Number.isInteger(requestedPer)||requestedPer<1||requestedPer>20)throw Error('--per 必须为 1–20')
+// 补全：勾「补到满」时补到本轮条数，否则按设置页条数（默认 1）
+const exploreFill = PREF.exploreFill === true
+const exploreCount = Number(PREF.exploreCount)
+const EXPLORATION_MAX = exploreFill ? N : (Number.isInteger(exploreCount) && exploreCount >= 0 ? Math.min(100, exploreCount) : pipeline.explorationMax)
+// 选择阶段另用一份配置：探索额度用界面值，不限时间时不设年龄上限
+const selectionConfig = {...pipeline, explorationMax: EXPLORATION_MAX, noAgeLimit: SEARCH_WINDOW === 'all'}
 // 2026-10-22 调（主人问「feed 是不是筛得太严」）：不是严 ✗ 是池子太小 ✗
 //   实测同一时刻：pool=30 → 只出 3 条且全是碎屑 ✗
 //                 pool=60 → 出满 5 条，两条 DSH/AI 相关 + 两条猫咪 + 一条示例偏好 ✓
@@ -75,22 +96,78 @@ const wbi = (p) => {
 const explicitKeywords=argv.flatMap((v,i)=>v==='--kw'&&argv[i+1]&&!argv[i+1].startsWith('--')?[argv[i+1]]:[])
 const searchKeywords = [...new Set((explicitKeywords.length?explicitKeywords:prefs.map(preferenceSearch)).filter(Boolean))].slice(0,6)
 
+// 每兴趣上限 = min(用户值, 公平份额)
+//   公平份额 M = ceil(本轮条数 / 实际参与搜索的兴趣数)；用户值只能往下压，不能超过 M
+//   否则界面填 10 就真的每个兴趣 10 条，一个兴趣可能吃满整个池子
+const fairSharePerInterest = Math.max(1, Math.ceil(N / Math.max(1, searchKeywords.length)))
+const PER = Math.min(requestedPer, fairSharePerInterest)
+// 兴趣最多能贡献几条；到顶就不必再把时间档搜完
+const interestTarget = Math.min(N, searchKeywords.length * PER)
+
 // 2026-10-23 改（主人：feed 27 秒太久 ✗）：
 //   以前 6 个词 × 2 种排序 = 12 次搜索 ✗ 加上请求保护层的 1500ms → 18 秒 ✗
 //   现在每个词只搜一种排序，按词交替 click / pubdate ✓ → 6 次 ✓
 //   （两种排序都还覆盖着 ✓ 只是每个词只取一种 ✓ 池子小一点但候选够了 ✓）
+// 上面“按词交替 click / pubdate”代码里并没实现——原代码每个词只传 pubdate，从未交替
 // 2026-10-23：搜索结果按「关键词+排序」缓存 10 分钟 ✓
 //   动机：一晚她可能跑两次 feed ✗ 第二次完全一样 ✓ 没必要再打 6 次请求 ✓
 //   10 分钟够短，不会让她一直看同一批东西 ✓
 const SEARCH_CACHE = path.join(HOME, '.bili-ai', 'feed-search-cache.json')
 const SEARCH_TTL_MS = 10 * 60 * 1000
+// ── 兴趣轮转：洗牌袋────────────────────────────────
+// 解决：兴趣数 X 大于本轮条数 Y 时，固定顺序只会搜前 Y 个兴趣，后面的永远轮不到。
+// 做法：把兴趣名单洗成“袋”，每轮按袋的顺序搜；用掉几个移除几个，袋空再洗。
+// 保证：ceil(X/Y) 轮内每个兴趣都轮到一次，且每周期的顺序不同。
+const ROTATION_FILE = path.join(HOME, '.bili-ai', 'feed-rotation.json')
+function shuffled(list){
+ const out=[...list]
+ for(let i=out.length-1;i>0;i-=1){const j=Math.floor(Math.random()*(i+1));[out[i],out[j]]=[out[j],out[i]]}
+ return out
+}
+function openInterestBag(interests){
+ const listKey=crypto.createHash('sha256').update(interests.join('\n')).digest('hex').slice(0,16)
+ let state={key:'',bag:[]}
+ try{state=JSON.parse(fs.readFileSync(ROTATION_FILE,'utf8'))}catch{}
+ if(state.key!==listKey||!Array.isArray(state.bag))state={key:listKey,bag:[]}
+ // 袋里存“下轮优先”的兴趣；名单改过后剔掉已不存在的
+ const priority=state.bag.filter(item=>interests.includes(item))
+ // 优先级后面接本轮新洗的剩余兴趣，保证每轮都是完整名单
+ const order=[...priority,...shuffled(interests.filter(item=>!priority.includes(item)))]
+ return {
+  order,
+  // 本轮最后选中的兴趣之后的那些，下一轮优先；已给过机会的（包括没选上的）不重复抢占
+  commit(selectedItems){
+   let lastIndex=-1
+   for(const item of selectedItems){
+    if(!isInterest(item))continue
+    const index=order.indexOf(item.kw)
+    if(index>lastIndex)lastIndex=index
+   }
+   const remaining=lastIndex>=0?order.slice(lastIndex+1):[]
+   // 原子写：先写临时文件再改名，避免和调度器同时跑时写坏
+   try{
+    fs.mkdirSync(path.dirname(ROTATION_FILE),{recursive:true})
+    const tmp=ROTATION_FILE+'.tmp'
+    fs.writeFileSync(tmp,JSON.stringify({key:listKey,bag:remaining}))
+    fs.renameSync(tmp,ROTATION_FILE)
+   }catch(error){console.error('（兴趣轮转状态写不进，下一轮会重复上一轮顺序：'+String(error.message).slice(0,60)+'）')}
+  },
+ }
+}
+// 实际搜索顺序：显式 --kw 按你给的顺序；否则用洗牌袋轮转
+// 必须放在 openInterestBag / ROTATION_FILE 定义之后，否则会读到 TDZ 空值
+const interestBag = explicitKeywords.length ? { order: searchKeywords, commit(){} } : openInterestBag(searchKeywords)
+const searchOrder = interestBag.order
 async function searchCached(kw, order, days) {
   const key = JSON.stringify([config().self?.mid,crypto.createHash('sha256').update(cred.sessdata??'').digest('hex'),kw,order,days])
   let store = {}
   try { store = JSON.parse(fs.readFileSync(SEARCH_CACHE, 'utf8')) } catch {}
   const hit = store[key]
   if (hit && Date.now() - Number(hit.at ?? 0) < SEARCH_TTL_MS) return hit.data
-  const j = await (await fetch(`https://api.bilibili.com/x/web-interface/wbi/search/type?${wbi({ search_type: 'video', keyword: kw, order, page: 1, pubtime_begin_s:Math.floor(Date.now()/1000)-days*86400, pubtime_end_s:Math.floor(Date.now()/1000) })}`, { headers: H })).json()
+  // days=null 表示「不限」，不带 pubtime_begin_s / pubtime_end_s
+  const params = { search_type: 'video', keyword: kw, order, page: 1 }
+  if (days != null) { params.pubtime_begin_s = Math.floor(Date.now()/1000) - days*86400; params.pubtime_end_s = Math.floor(Date.now()/1000) }
+  const j = await (await fetch(`https://api.bilibili.com/x/web-interface/wbi/search/type?${wbi(params)}`, { headers: H })).json()
   if (j && j.code === 0) {
     store[key] = { at: Date.now(), data: j }
     // 只留最近 40 条，别无限长 ✓
@@ -134,7 +211,7 @@ async function fetchFollowing() {
     const p = dt.split(':').map(Number)
     const secs = p.length === 2 ? p[0] * 60 + p[1] : p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : 0
     pool.push({ bv: ar.bvid, t: String(ar.title ?? '').replace(/<[^>]+>/g, ''), d: secs,
-      dm: 0, play: Number(ar.stat?.play ?? 0), up: a?.name ?? '', mid:String(a?.mid??''), source:'following',description:String(ar.desc??''),tags:'',kw: '关注',pubdate:Number(a?.pub_ts),parts:1 })
+      dm: 0, play: Number(ar.stat?.play ?? 0), up: a?.name ?? '', mid:String(a?.mid??''), source:'following',description:String(ar.desc??''),tags:'',kw: '关注',pubdate:Number(a?.pub_ts),parts:1, dmExempt:true })
   }
 }
 async function loadExtraSources(){
@@ -219,14 +296,14 @@ const activeInterests=[...new Set((explicitKeywords.length?explicitKeywords:pref
 const sharing=config().share?.via==='comment'&&config().share?.enabled!==false?affectInterestOrder(preferenceSnapshot.affect,activeInterests,Date.now(),{...life.policy.affect,enabled:life.policy.enabled&&!life.policy.paused&&!preferenceSnapshot.settings.paused&&life.policy.affect.enabled}):{keywords:activeInterests,shareReady:false,shareInterests:[]}
 browsing.shareReady=sharing.shareReady;browsing.shareInterests=sharing.shareInterests
 const annotate=x=>{const evidence=interestEvidence(x,activeInterests);return {...x,interestMatches:evidence.map(e=>e.preference),interestEvidence:evidence}}
-const preliminary={...pipeline,minDuration:0,maxDuration:Number.MAX_SAFE_INTEGER}
+const preliminary={...selectionConfig,minDuration:0,maxDuration:Number.MAX_SAFE_INTEGER}
 const scoreOf = x=>densityOf(x)*3+hitsOf(x.t).length*4+boostOf(x.t)+life.preferences({title:x.t,author:x.mid,bvid:x.bv},'watch',preferenceSnapshot).boost
 const verified=[],metadataSeen=new Set(),metadataGroups=new Map(),exploratory=[],trace=[],warnings=[]
-const selected=()=>chooseVideos(verified,{n:N,per:PER,config:pipeline,keywords:sharing.keywords,browsing})
+const selected=()=>chooseVideos(verified,{n:N,per:PER,config:selectionConfig,keywords:searchOrder,browsing})
 const interestCount=()=>selected().filter(isInterest).length
 function prioritize(rows){
  const ranked=rows.map(x=>({...x,_score:scoreOf(x),_tie:Math.random()})).sort((a,b)=>!browsing.duration?(ageDays(a)-ageDays(b)||b._score-a._score||a._tie-b._tie):pipeline.windows.findIndex(d=>ageDays(a)<=d)-pipeline.windows.findIndex(d=>ageDays(b)<=d)||Math.floor(b._score/4)-Math.floor(a._score/4)||browsingRank(b,browsing)-browsingRank(a,browsing)||ageDays(a)-ageDays(b)||a._tie-b._tie)
- return fairOrder(ranked,sharing.keywords)
+ return fairOrder(ranked,searchOrder)
 }
 async function verifyCandidate(x){
  const existing=verified.find(v=>v.bv===x.bv)
@@ -242,22 +319,24 @@ async function verifyCandidate(x){
  if(response.code!==0){warnings.push(x.bv+' 元信息核验失败：'+String(response.message??response.code));return}
  const v=response.data
  const row=annotate({...x,t:String(v.title??x.t),description:String(v.desc??x.description??''),mid:String(v.owner?.mid??x.mid),up:v.owner?.name??x.up,parts:Number(v.videos??v.pages?.length??1),d:Number(v.pages?.[0]?.duration??v.duration??x.d),pubdate:Number(v.pubdate??x.pubdate),region:String(v.tname??''),tid:v.tid??null,sources:[x.source??'search']})
- if(!allowedCandidate(row)||!eligibleVideo(row,pipeline))return
+ if(!allowedCandidate(row)||!eligibleVideo(row,selectionConfig))return
  row._hits=hitsOf(row.t);row._score=scoreOf(row);verified.push(row)
 }
 // Query every interest in a window before spending the shared metadata budget.
-for(const days of pipeline.windows){
- if(interestCount()>=N||metadataSeen.size>=pipeline.maxMetadata)break
+for(const days of LADDER){
+ if(interestCount()>=interestTarget||metadataSeen.size>=pipeline.maxMetadata)break
  const candidates=[]
- for(const kw of searchKeywords){
+ for(const kw of searchOrder){
+  // 凑够兴趣就停，后面的兴趣留到下一轮（洗涤袋要的就是“没用到的不消费”）
+  if(interestCount()>=interestTarget)break
   if(selected().filter(x=>isInterest(x)&&interestGroup(x)===kw).length>=PER)continue
   let j
-  try{j=await searchCached(kw,'pubdate',days);if(j?.code!==0)throw Error(j?.message??('code='+j?.code))}
+  try{j=await searchCached(kw,SEARCH_ORDER,days);if(j?.code!==0)throw Error(j?.message??('code='+j?.code))}
   catch(error){trace.push({keyword:kw,days,error:String(error.message)});warnings.push('搜索「'+kw+'」失败，未按空结果处理');continue}
   const raw=j?.data?.result??[],rows=[]
   for(const it of raw.slice(0,Math.min(POOL,50))){
    const x=annotate({bv:it.bvid,t:String(it.title??'').replace(/<[^>]+>/g,''),description:String(it.description??it.desc??''),tags:it.tag??it.tags??'',d:videoDuration(it.duration),dm:Number(it.danmaku??0),play:Number(it.play??0),up:it.author,mid:String(it.mid??''),kw,source:'search',pubdate:Number(it.pubdate),parts:Number(it.videos??1)})
-   if(!eligibleVideo(x,preliminary)||ageDays(x)>days||!allowedCandidate(x))continue
+   if(!eligibleVideo(x,preliminary)||(days!=null&&ageDays(x)>days)||!allowedCandidate(x))continue
    pool.push(x)
    if(isInterest(x))rows.push(x);else exploratory.push(x)
   }
@@ -265,24 +344,28 @@ for(const days of pipeline.windows){
   candidates.push(...matched)
   trace.push({keyword:kw,days,returned:raw.length,interestCandidates:matched.length})
  }
- for(const x of prioritize(candidates)){await verifyCandidate(x);if(interestCount()>=N||metadataSeen.size>=pipeline.maxMetadata)break}
+ for(const x of prioritize(candidates)){await verifyCandidate(x);if(interestCount()>=interestTarget||metadataSeen.size>=pipeline.maxMetadata)break}
 }
 // Search attribution alone is not evidence of taste. Inspect a bounded set of ambiguous
 // search results for full descriptions before consulting generic feeds.
-if(interestCount()<N){
+if(interestCount()<interestTarget){
  const uniqueExploratory=[...new Map(exploratory.map(x=>[x.bv,x])).values()]
  const perKeyword=new Map(),ambiguous=prioritize(uniqueExploratory).filter(x=>{const count=perKeyword.get(x.kw)??0;if(count>=2)return false;perKeyword.set(x.kw,count+1);return true})
- for(const x of ambiguous){await verifyCandidate(x);if(interestCount()>=N||metadataSeen.size>=pipeline.maxMetadata)break}
+ for(const x of ambiguous){await verifyCandidate(x);if(interestCount()>=interestTarget||metadataSeen.size>=pipeline.maxMetadata)break}
 }
 // Hot/rank are an optional shared exploration pool, not two independent quotas.
-if(selected().length<N&&pipeline.explorationMax>0&&metadataSeen.size<pipeline.maxMetadata){
+if(selected().length<N&&EXPLORATION_MAX>0&&metadataSeen.size<pipeline.maxMetadata){
  const before=pool.length;await loadExtraSources()
- for(const x of prioritize(pool.slice(before).map(annotate).filter(allowedCandidate))){await verifyCandidate(x);if(selected().length>=N||metadataSeen.size>=pipeline.maxMetadata)break}
+ // 上游原生缺陷修复：补到探索上限就停，不再为凑 N 把元信息预算烧完
+ const explorationSelected=()=>selected().length-selected().filter(isInterest).length
+ for(const x of prioritize(pool.slice(before).map(annotate).filter(allowedCandidate))){if(selected().length>=N||explorationSelected()>=EXPLORATION_MAX||metadataSeen.size>=pipeline.maxMetadata)break;await verifyCandidate(x)}
 }
 const diversified=selected(),interestSelected=diversified.filter(isInterest).length
-const diagnostics={browsing,interestSelected,explorationSelected:diversified.length-interestSelected,explorationMax:pipeline.explorationMax,metadataUsed:metadataSeen.size,metadataLimit:pipeline.maxMetadata,metadataByInterest:Object.fromEntries(metadataGroups),keywords:searchKeywords.map(keyword=>({keyword,selected:diversified.filter(x=>isInterest(x)&&interestGroup(x)===keyword).length,searches:trace.filter(x=>x.keyword===keyword)})),warnings}
+// 本轮最后选中的兴趣之后的那些，下一轮优先
+interestBag.commit(diversified)
+const diagnostics={browsing,searchOrder:SEARCH_ORDER,searchWindow:SEARCH_WINDOW,ladder:LADDER,interestOrder:searchOrder,interestSelected,explorationSelected:diversified.length-interestSelected,explorationMax:EXPLORATION_MAX,metadataUsed:metadataSeen.size,metadataLimit:pipeline.maxMetadata,metadataByInterest:Object.fromEntries(metadataGroups),keywords:searchKeywords.map(keyword=>({keyword,selected:diversified.filter(x=>isInterest(x)&&interestGroup(x)===keyword).length,searches:trace.filter(x=>x.keyword===keyword)})),warnings}
 if(opt.json){console.log(JSON.stringify({schema:'whale.discovery/1',items:diversified,n:N,shortfall:Math.max(0,N-diversified.length),keywords:searchKeywords,windows:pipeline.windows,diagnostics}));process.exit(0)}
-console.error('[来源] 兴趣优先；探索合计最多 '+pipeline.explorationMax+' 条')
+console.error('[来源] 兴趣优先；探索合计最多 '+EXPLORATION_MAX+' 条')
 console.log(`偏好（来自配置）: ${prefs.join(' · ')}`)
 console.log(`反馈回流: 被赞 ${likedEvents.length} 条 · 她收藏 ${favItems.length} 条 → 学会 ${learnedTokens.length} 个主题词`)
 console.log(`已看过/已评论过（已排除）: ${seen.size} 个 BV`)

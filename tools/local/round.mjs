@@ -17,9 +17,13 @@ for(const view of OUT_VIEWS){
 export async function runRound(argv=process.argv.slice(2)){
  const start=Date.now(),p=pipelineConfig(),arg=name=>{const i=argv.indexOf(name);return i<0?undefined:argv[i+1]},n=Number(arg('--n')??6)
  if(!Number.isInteger(n)||n<1||n>20)throw Error('--n 必须为 1–20')
- const args=['--n',String(n),'--per',String(Math.max(2,Math.ceil(n/Math.max(1,config().preferences?.like?.length??1))))]
+ // 上限 = min(用户值, 公平份额)，用户值只能往下压，不能超过公平份额
+ const uiPer=Number(config().preferences?.searchPer)
+ const fixedPer=Number.isInteger(uiPer)&&uiPer>=1&&uiPer<=20
+ const perFor=k=>{const fairShare=Math.max(1,Math.ceil(n/Math.max(1,k)));return Math.min(fixedPer?uiPer:fairShare,fairShare)}
+ const args=['--n',String(n),'--per',String(perFor(config().preferences?.like?.length??1))]
  for(let i=0;i<argv.length;i++)if(argv[i]==='--kw'){if(!argv[i+1]||argv[i+1].startsWith('--'))throw Error('--kw 缺少关键词');args.push('--kw',argv[++i])}
- const explicitCount=args.filter(x=>x==='--kw').length;if(explicitCount)args[3]=String(Math.max(2,Math.ceil(n/explicitCount)))
+ const explicitCount=args.filter(x=>x==='--kw').length;if(explicitCount)args[3]=String(perFor(explicitCount))
  const selection=await discover(args),result={schema:'whale.round/1',at:new Date().toISOString(),dry:argv.includes('--dry'),selection,warnings:[],timings:{discoveryMs:Date.now()-start}}
  if(!result.dry&&selection.items.length){
   const take=p.deepReadMax==='all'?selection.items.length:p.deepReadMax

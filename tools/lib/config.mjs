@@ -42,6 +42,20 @@ export const DEFAULTS = {
   preferences: {
     like: ['AI 工具与插件', '鬼畜与怀旧向剪辑', '猫咪', 'Live2D/模型'],
     dislike: ['带货', '擦边', '标题党', '纯搬运'],
+    // 搜索设置（设置页「兴趣搜索设置」）
+    //   排序：click=按播放量 / totalrank=B站默认综合 / pubdate=按发布时间
+    searchOrder: 'click',
+    // 起始时间档：从这一档开始往后逐档放宽，最远到时间窗数组的最后一档（5 年）
+    //   3d / 1w / 1m / 1y / 3y / 5y / all（all = 不带时间参数搜一次）
+    searchWindow: '1w',
+    // 最低弹幕数：0 = 不限制；留空按默认 10
+    searchMinDm: 10,
+    // 每个兴趣最多几条（1–20）
+    searchPer: 2,
+    // 补到满：勾上时忽略 exploreCount，用本轮输出条数补满
+    exploreFill: false,
+    // 不补满时，缺兴趣视频时补充几条（0–100）
+    exploreCount: 1,
   },
   notify: { type: 'none', url: '', template: 'text', cmd: '' },   // none | desktop | webhook | command（见 commands/notify.mjs）
   aliases: [],                  // 历史昵称（兜底用；当前昵称仍从 nav 动态读）
