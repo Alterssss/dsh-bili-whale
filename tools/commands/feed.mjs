@@ -2,7 +2,7 @@ import {pipelineConfig,chooseVideos,eligibleVideo,videoDuration,interestEvidence
 import {apiGet} from '../lib/bili-api.mjs'
 import { favoriteItems } from '../lib/favorites.mjs'
 import { HOME } from '../lib/paths.mjs'
-import { preferenceMatches, preferenceSearch } from '../lib/feed-preferences.mjs'
+import { preferenceMatches, preferenceSearch, buildPreferenceGroups, segmenterStatus } from '../lib/feed-preferences.mjs'
 import { legacyVideoIndex } from '../lib/legacy-index.mjs'
 import { lifeStore } from '../lib/life-runtime.mjs'
 const life = lifeStore()
@@ -28,9 +28,14 @@ const opt = {}
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i].startsWith('--')) opt[argv[i].slice(2)] = argv[i + 1]?.startsWith('--') ? true : argv[++i] ?? true
 }
-const pipeline=pipelineConfig()
+// 元信息核验预算提到 1000——这个上限只当格式校验（防坏值），
+//   实际封顶交给搜索预算 max(24, N) 与 N 本身；上游默认 40，运行时在此覆盖，
+//   pipeline-config.mjs 共享配置保持原样不动。
+const pipeline={...pipelineConfig(), maxMetadata:1000}
+// --n 不再卡 20——用户配多少就是多少。
+//   配套：搜索预算 = max(24, N) 自动跟随；元信息核验预算提到 1000（见上），只当格式校验。
 const N = Number(opt.n ?? 6)
-if(!Number.isInteger(N)||N<1||N>20)throw Error('--n 必须为 1–20')
+if(!Number.isInteger(N)||N<1)throw Error('--n 必须为 ≥1 的整数')
 // 搜索设置进界面：排序、起始时间档、每兴趣上限、补充条数
 const PREF = config().preferences ?? {}
 const SEARCH_ORDER = ['click','totalrank','pubdate'].includes(PREF.searchOrder) ? PREF.searchOrder : 'click'
@@ -94,15 +99,28 @@ const wbi = (p) => {
 }
 
 const explicitKeywords=argv.flatMap((v,i)=>v==='--kw'&&argv[i+1]&&!argv[i+1].startsWith('--')?[argv[i+1]]:[])
-const searchKeywords = [...new Set((explicitKeywords.length?explicitKeywords:prefs.map(preferenceSearch)).filter(Boolean))].slice(0,6)
+// 兴趣与检索词分开——
+//   searchPreferences = 兴趣名单（PER/interestTarget/元信息除数/洗牌袋的分母与身份，永不被关键词去重吃掉）
+//   searchPlan        = 实际要执行的搜索任务；同一检索词只保留第一个归属（first-owner），
+//                       避免共享词被两个兴趣重复搜索，也避免一条视频被两个兴趣重复计数
+//   preferenceKeywords 已是 jieba 分词（feed-preferences.mjs）；jieba 装不上时降级整句，两者数值相等。
+//   不再 slice(0,6)：第 7 条以后的兴趣不再被静默丢掉，改由搜索预算封顶。
+const preferenceGroups=buildPreferenceGroups(explicitKeywords.length?explicitKeywords:prefs)
+const searchPreferences=[...new Set(preferenceGroups.map(group=>group.preference))]
+const rawPlan=preferenceGroups.flatMap(group=>group.keywords.map(keyword=>({preference:group.preference,keyword})))
+const seenKeywords=new Set()
+const searchPlan=rawPlan.filter(item=>!seenKeywords.has(item.keyword)&&seenKeywords.add(item.keyword))
+const searchKeywords=searchPlan.map(item=>item.keyword)   // 旧消费点兼容：语义=实际检索词列表
 
 // 每兴趣上限 = min(用户值, 公平份额)
 //   公平份额 M = ceil(本轮条数 / 实际参与搜索的兴趣数)；用户值只能往下压，不能超过 M
 //   否则界面填 10 就真的每个兴趣 10 条，一个兴趣可能吃满整个池子
-const fairSharePerInterest = Math.max(1, Math.ceil(N / Math.max(1, searchKeywords.length)))
+// 分母从"词数"换成"兴趣数"——拆词后一个兴趣会有多个词，
+//   按词数算会把每个兴趣的份额压到残废；三处（PER/interestTarget/元信息除数）必须同源。
+const fairSharePerInterest = Math.max(1, Math.ceil(N / Math.max(1, searchPreferences.length)))
 const PER = Math.min(requestedPer, fairSharePerInterest)
 // 兴趣最多能贡献几条；到顶就不必再把时间档搜完
-const interestTarget = Math.min(N, searchKeywords.length * PER)
+const interestTarget = Math.min(N, searchPreferences.length * PER)
 
 // 2026-10-23 改（主人：feed 27 秒太久 ✗）：
 //   以前 6 个词 × 2 种排序 = 12 次搜索 ✗ 加上请求保护层的 1500ms → 18 秒 ✗
@@ -156,7 +174,9 @@ function openInterestBag(interests){
 }
 // 实际搜索顺序：显式 --kw 按你给的顺序；否则用洗牌袋轮转
 // 必须放在 openInterestBag / ROTATION_FILE 定义之后，否则会读到 TDZ 空值
-const interestBag = explicitKeywords.length ? { order: searchKeywords, commit(){} } : openInterestBag(searchKeywords)
+// 袋按"兴趣"轮转而不是检索词——
+//   一个兴趣拆出多个词时不能占两个袋位，否则多词兴趣被搜到的概率翻倍、单词兴趣被挤掉
+const interestBag = explicitKeywords.length ? { order: searchPreferences, commit(){} } : openInterestBag(searchPreferences)
 const searchOrder = interestBag.order
 async function searchCached(kw, order, days) {
   const key = JSON.stringify([config().self?.mid,crypto.createHash('sha256').update(cred.sessdata??'').digest('hex'),kw,order,days])
@@ -293,12 +313,44 @@ const preferenceSnapshot=life.read()
 const browsing=affectBrowsing(preferenceSnapshot.affect,Date.now(),{...life.policy.affect,enabled:life.policy.enabled&&!life.policy.paused&&!preferenceSnapshot.settings.paused&&life.policy.affect.enabled})
 const allowedCandidate=x=>!dislike.some(p=>preferenceMatches(x.t,p))&&!earlyExcluded.has(x.bv)&&!life.preferences({title:x.t,author:x.mid,bvid:x.bv},'watch',preferenceSnapshot).excluded&&!(selfName&&String(x.up??'').includes(selfName))&&String(config().self?.mid??'')!==String(x.mid)&&(!looksLikeJunk(x)||hitsOf(x.t).length>=2)
 const activeInterests=[...new Set((explicitKeywords.length?explicitKeywords:prefs).map(preferenceSearch).filter(Boolean))]
+// 检索词 → 所属兴趣；检索词命中标题时，把该视频记到搜索来源兴趣名下
+const keywordOwner=new Map(searchPlan.map(item=>[item.keyword,item.preference]))
 const sharing=config().share?.via==='comment'&&config().share?.enabled!==false?affectInterestOrder(preferenceSnapshot.affect,activeInterests,Date.now(),{...life.policy.affect,enabled:life.policy.enabled&&!life.policy.paused&&!preferenceSnapshot.settings.paused&&life.policy.affect.enabled}):{keywords:activeInterests,shareReady:false,shareInterests:[]}
 browsing.shareReady=sharing.shareReady;browsing.shareInterests=sharing.shareInterests
-const annotate=x=>{const evidence=interestEvidence(x,activeInterests);return {...x,interestMatches:evidence.map(e=>e.preference),interestEvidence:evidence}}
+// 命中证据支持检索词放行——
+//   原整句 AND 判定保留（共享模块 interestEvidence 零改动）；在其上独立补一条：
+//   "搜索用的检索词真的出现在标题里"也算命中（记 fields:['searchKeyword']，可与其他证据区分）。
+//   有意放宽：整句命中 OR 检索词命中标题；不是"搜到就算命中"，仍要求词在标题出现。
+//   归属：视频记到搜索来源兴趣（kw）名下——否则来源兴趣的搜索产出全记到别的兴趣头上，来源兴趣会被饿死。
+const annotate=x=>{
+ const evidence=interestEvidence(x,activeInterests)
+ if(x.searchKeyword){
+  const owner=keywordOwner.get(x.searchKeyword)
+  if(owner&&preferenceMatches(x.t,x.searchKeyword)&&!evidence.some(item=>item.preference===owner)){
+   evidence.push({preference:owner,fields:['searchKeyword']})
+  }
+ }
+ return {...x,interestMatches:evidence.map(e=>e.preference),interestEvidence:evidence}
+}
 const preliminary={...selectionConfig,minDuration:0,maxDuration:Number.MAX_SAFE_INTEGER}
 const scoreOf = x=>densityOf(x)*3+hitsOf(x.t).length*4+boostOf(x.t)+life.preferences({title:x.t,author:x.mid,bvid:x.bv},'watch',preferenceSnapshot).boost
 const verified=[],metadataSeen=new Set(),metadataGroups=new Map(),exploratory=[],trace=[],warnings=[]
+// jieba 是可选依赖，装不上时整个管道退回整句模式——必须让这件事可见，而不是静默劣化
+if(segmenterStatus()!=='jieba')warnings.push('jieba 未安装，兴趣走整句搜索（npm i @node-rs/jieba 后重新运行生效）')
+// 搜索预算——按 searchCached 调用次数计（含缓存命中），不是 HTTP 请求数。
+//   拆词后计划数=兴趣数×n 词×6 时间档，封顶防止请求失控；宁可 shortfall，袋轮转保证兴趣间公平。
+// 预算下限 = 本轮条数——预算连 N 都盖不住时，"每条视频至少一次搜索机会"都没有，
+//   兴趣视频注定凑不满、缺口全靠热门兜底，预算就失去意义。当前 --n 上限 20 < 24，此下限平时休眠，
+//   n 上限或基准值将来变动时自动生效。
+let searchCount=0
+const MAX_SEARCHES = Math.max(24, N)
+let searchBudgetExhausted=false
+// 兴趣 → 该兴趣的检索词列表（词循环用）；first-owner 去重后某兴趣可能没有独立检索词，进循环前会警告
+const planByPreference=new Map()
+for(const item of searchPlan){
+ if(!planByPreference.has(item.preference))planByPreference.set(item.preference,[])
+ planByPreference.get(item.preference).push(item.keyword)
+}
 const selected=()=>chooseVideos(verified,{n:N,per:PER,config:selectionConfig,keywords:searchOrder,browsing})
 const interestCount=()=>selected().filter(isInterest).length
 function prioritize(rows){
@@ -311,7 +363,9 @@ async function verifyCandidate(x){
  if(metadataSeen.has(x.bv)||metadataSeen.size>=pipeline.maxMetadata||!eligibleVideo(x,preliminary)||!allowedCandidate(x))return
  if(isInterest(x)){
   const group=interestGroup(x),used=metadataGroups.get(group)??0
-  if(selected().filter(v=>isInterest(v)&&interestGroup(v)===group).length>=PER||used>=Math.max(1,Math.ceil(pipeline.maxMetadata/Math.max(1,searchKeywords.length))))return
+  // 元信息每兴趣除数从"词数"换成"兴趣数"——
+  //   拆词后词数膨胀会把每兴趣核验次数压残（9 词时 40/15≈2），按兴趣数分配才是作者的公平预算本意
+  if(selected().filter(v=>isInterest(v)&&interestGroup(v)===group).length>=PER||used>=Math.max(1,Math.ceil(pipeline.maxMetadata/Math.max(1,searchPreferences.length))))return
   metadataGroups.set(group,used+1)
  }
  metadataSeen.add(x.bv)
@@ -322,27 +376,43 @@ async function verifyCandidate(x){
  if(!allowedCandidate(row)||!eligibleVideo(row,selectionConfig))return
  row._hits=hitsOf(row.t);row._score=scoreOf(row);verified.push(row)
 }
+// first-owner 去重的副作用要可见——某兴趣的词全被前面兴趣占了时，它会占配额却搜不到东西
+for(const preference of searchPreferences){
+ if(!(planByPreference.get(preference)??[]).length)warnings.push('兴趣没有可执行的独立搜索关键词：'+preference)
+}
 // Query every interest in a window before spending the shared metadata budget.
+// 循环从"词"改成"兴趣 → 该兴趣的词"两层；kw 仍是兴趣身份（全链路不变），
+//   searchKeyword 是实际检索词（命中放行/trace 用）；预算三层短路：全局目标 / 本兴趣配额 / 搜索预算。
 for(const days of LADDER){
+ if(searchBudgetExhausted)break
  if(interestCount()>=interestTarget||metadataSeen.size>=pipeline.maxMetadata)break
  const candidates=[]
- for(const kw of searchOrder){
+ for(const preference of searchOrder){
   // 凑够兴趣就停，后面的兴趣留到下一轮（洗涤袋要的就是“没用到的不消费”）
   if(interestCount()>=interestTarget)break
-  if(selected().filter(x=>isInterest(x)&&interestGroup(x)===kw).length>=PER)continue
-  let j
-  try{j=await searchCached(kw,SEARCH_ORDER,days);if(j?.code!==0)throw Error(j?.message??('code='+j?.code))}
-  catch(error){trace.push({keyword:kw,days,error:String(error.message)});warnings.push('搜索「'+kw+'」失败，未按空结果处理');continue}
-  const raw=j?.data?.result??[],rows=[]
-  for(const it of raw.slice(0,Math.min(POOL,50))){
-   const x=annotate({bv:it.bvid,t:String(it.title??'').replace(/<[^>]+>/g,''),description:String(it.description??it.desc??''),tags:it.tag??it.tags??'',d:videoDuration(it.duration),dm:Number(it.danmaku??0),play:Number(it.play??0),up:it.author,mid:String(it.mid??''),kw,source:'search',pubdate:Number(it.pubdate),parts:Number(it.videos??1)})
-   if(!eligibleVideo(x,preliminary)||(days!=null&&ageDays(x)>days)||!allowedCandidate(x))continue
-   pool.push(x)
-   if(isInterest(x))rows.push(x);else exploratory.push(x)
+  if(selected().filter(x=>isInterest(x)&&interestGroup(x)===preference).length>=PER)continue
+  for(const keyword of planByPreference.get(preference)??[]){
+   if(interestCount()>=interestTarget)break
+   if(selected().filter(x=>isInterest(x)&&interestGroup(x)===preference).length>=PER)break
+   if(searchCount>=MAX_SEARCHES){
+    if(!searchBudgetExhausted){searchBudgetExhausted=true;warnings.push('已达到最大搜索预算，停止后续搜索')}
+    break
+   }
+   let j
+   searchCount+=1   // 含缓存命中也计数（口径：调用次数，简单可控）
+   try{j=await searchCached(keyword,SEARCH_ORDER,days);if(j?.code!==0)throw Error(j?.message??('code='+j?.code))}
+   catch(error){trace.push({preference,keyword,days,error:String(error.message)});warnings.push('搜索「'+keyword+'」失败，未按空结果处理');continue}
+   const raw=j?.data?.result??[],rows=[]
+   for(const it of raw.slice(0,Math.min(POOL,50))){
+    const x=annotate({bv:it.bvid,t:String(it.title??'').replace(/<[^>]+>/g,''),description:String(it.description??it.desc??''),tags:it.tag??it.tags??'',d:videoDuration(it.duration),dm:Number(it.danmaku??0),play:Number(it.play??0),up:it.author,mid:String(it.mid??''),kw:preference,searchKeyword:keyword,source:'search',pubdate:Number(it.pubdate),parts:Number(it.videos??1)})
+    if(!eligibleVideo(x,preliminary)||(days!=null&&ageDays(x)>days)||!allowedCandidate(x))continue
+    pool.push(x)
+    if(isInterest(x))rows.push(x);else exploratory.push(x)
+   }
+   const matched=rows.slice(0,pipeline.perKeywordPool)
+   candidates.push(...matched)
+   trace.push({preference,keyword,days,returned:raw.length,interestCandidates:matched.length})
   }
-  const matched=rows.slice(0,pipeline.perKeywordPool)
-  candidates.push(...matched)
-  trace.push({keyword:kw,days,returned:raw.length,interestCandidates:matched.length})
  }
  for(const x of prioritize(candidates)){await verifyCandidate(x);if(interestCount()>=interestTarget||metadataSeen.size>=pipeline.maxMetadata)break}
 }
@@ -363,15 +433,19 @@ if(selected().length<N&&EXPLORATION_MAX>0&&metadataSeen.size<pipeline.maxMetadat
 const diversified=selected(),interestSelected=diversified.filter(isInterest).length
 // 本轮最后选中的兴趣之后的那些，下一轮优先
 interestBag.commit(diversified)
-const diagnostics={browsing,searchOrder:SEARCH_ORDER,searchWindow:SEARCH_WINDOW,ladder:LADDER,interestOrder:searchOrder,interestSelected,explorationSelected:diversified.length-interestSelected,explorationMax:EXPLORATION_MAX,metadataUsed:metadataSeen.size,metadataLimit:pipeline.maxMetadata,metadataByInterest:Object.fromEntries(metadataGroups),keywords:searchKeywords.map(keyword=>({keyword,selected:diversified.filter(x=>isInterest(x)&&interestGroup(x)===keyword).length,searches:trace.filter(x=>x.keyword===keyword)})),warnings}
-if(opt.json){console.log(JSON.stringify({schema:'whale.discovery/1',items:diversified,n:N,shortfall:Math.max(0,N-diversified.length),keywords:searchKeywords,windows:pipeline.windows,diagnostics}));process.exit(0)}
+// 诊断：
+//   keywords 字段保留但含义收紧为"实际检索词"（词条目的 selected 移除——拆词后"每词选中数"无定义，假数据比缺字段糟）；
+//   新增 interests 按兴趣分组（配额/选中/搜索记录），PER/除数/轮转全部以兴趣为准；
+//   searchCount 是 searchCached 调用次数（含缓存命中），不是 HTTP 请求数。
+const diagnostics={browsing,searchOrder:SEARCH_ORDER,searchWindow:SEARCH_WINDOW,ladder:LADDER,interestOrder:searchOrder,interestSelected,explorationSelected:diversified.length-interestSelected,explorationMax:EXPLORATION_MAX,metadataUsed:metadataSeen.size,metadataLimit:pipeline.maxMetadata,metadataByInterest:Object.fromEntries(metadataGroups),searchCount,maxSearches:MAX_SEARCHES,searchBudgetExhausted,interests:searchPreferences.map(preference=>({preference,keywords:planByPreference.get(preference)??[],selected:diversified.filter(x=>isInterest(x)&&interestGroup(x)===preference).length,searches:trace.filter(item=>item.preference===preference)})),keywords:searchPlan.map(item=>({keyword:item.keyword,searches:trace.filter(entry=>entry.keyword===item.keyword)})),warnings}
+if(opt.json){console.log(JSON.stringify({schema:'whale.discovery/1',items:diversified,n:N,shortfall:Math.max(0,N-diversified.length),keywords:searchKeywords,interests:searchPreferences,windows:pipeline.windows,diagnostics}));process.exit(0)}
 console.error('[来源] 兴趣优先；探索合计最多 '+EXPLORATION_MAX+' 条')
 console.log(`偏好（来自配置）: ${prefs.join(' · ')}`)
 console.log(`反馈回流: 被赞 ${likedEvents.length} 条 · 她收藏 ${favItems.length} 条 → 学会 ${learnedTokens.length} 个主题词`)
 console.log(`已看过/已评论过（已排除）: ${seen.size} 个 BV`)
 console.log(`候选池: ${pool.length} 条 → 去重去已看后 ${verified.length} 条\n`)
 console.log('兴趣候选 '+interestSelected+' 条；探索 '+(diversified.length-interestSelected)+' 条；缺口 '+Math.max(0,N-diversified.length)+' 条')
-console.log(`今天可以看这几条（每词最多 ${PER} 条，共 ${N} 条）：`)
+console.log(`今天可以看这几条（每兴趣最多 ${PER} 条，共 ${N} 条）：`)
 const perKw = {}
 let shown = 0
 for (const x of diversified) {
